@@ -1,0 +1,24 @@
+# Secrets: the Ed API token lives here during development. Never commit it.
+.env
+.env.*
+
+# Python
+__pycache__/
+*.py[cod]
+
+# uv-managed virtual environment (recreated from uv.lock with `uv sync`)
+.venv/
+
+# Build output
+dist/
+build/
+*.egg-info/
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+
+# macOS
+.DS_Store
+PLAN.md
