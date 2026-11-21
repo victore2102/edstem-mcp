@@ -1,7 +1,7 @@
 [project]
 name = "edstem-mcp"
 version = "0.1.0"
-description = "Add your description here"
+description = "Read-only MCP server for Ed Discussion (edstem.org): courses, announcements, threads, search, lessons."
 readme = "README.md"
 authors = [
     { name = "Victor Ekpenyong", email = "vekpenyong02@gmail.com" }
@@ -10,6 +10,7 @@ requires-python = ">=3.14"
 dependencies = [
     "httpx>=0.28.1",
     "mcp[cli]>=2.3.0",
+    "tzdata>=2026.6 ; sys_platform == 'win32'",
 ]
 
 [project.scripts]
@@ -25,3 +26,14 @@ dev = [
     "respx>=0.23.1",
     "ruff>=0.17.4",
 ]
+
+[tool.ruff]
+line-length = 110
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+ignore = ["E741"]  # `l` for lessons in short comprehensions
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
