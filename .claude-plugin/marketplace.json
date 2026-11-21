@@ -1,0 +1,14 @@
+{
+  "name": "edstem-mcp",
+  "owner": { "name": "Victor Ekpenyong", "url": "https://github.com/victore2102" },
+  "metadata": {
+    "description": "Ed Discussion MCP server for Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "edstem",
+      "source": "./",
+      "description": "Read-only Ed Discussion access: announcements, threads, comments, search, and lessons for your current courses."
+    }
+  ]
+}

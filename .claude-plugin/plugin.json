@@ -1,0 +1,69 @@
+{
+  "name": "edstem",
+  "version": "0.1.0",
+  "description": "Read-only Ed Discussion access: announcements, threads, comments, search, and lessons for your current courses.",
+  "author": {
+    "name": "Victor Ekpenyong",
+    "url": "https://github.com/victore2102"
+  },
+  "homepage": "https://github.com/victore2102/edstem-mcp",
+  "repository": "https://github.com/victore2102/edstem-mcp",
+  "keywords": [
+    "ed",
+    "edstem",
+    "ed-discussion",
+    "education",
+    "mcp"
+  ],
+  "network": {
+    "hosts": [
+      "*.edstem.org"
+    ]
+  },
+  "userConfig": {
+    "ed_api_token": {
+      "type": "string",
+      "title": "Ed API token",
+      "description": "Personal API token from Ed: Settings > API Tokens (https://edstem.org/us/settings/api-tokens). Stored in your system's secure credential store, not in a settings file.",
+      "required": true,
+      "sensitive": true
+    },
+    "ed_region": {
+      "type": "string",
+      "title": "Ed region",
+      "description": "The region in your Ed URL: us (edstem.org/us) or au (edstem.org/au).",
+      "default": "us"
+    },
+    "ed_current_courses": {
+      "type": "string",
+      "title": "Current courses (optional)",
+      "description": "Comma-separated course IDs or codes to treat as current, if the date-based rule gets it wrong. Leave empty to use the rule.",
+      "default": ""
+    },
+    "ed_timezone": {
+      "type": "string",
+      "title": "Timezone (optional)",
+      "description": "IANA timezone for dates, e.g. America/New_York. Leave empty to use your Ed profile's timezone.",
+      "default": ""
+    }
+  },
+  "mcpServers": {
+    "edstem": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "--no-dev",
+        "--frozen",
+        "edstem-mcp"
+      ],
+      "env": {
+        "ED_API_TOKEN": "${user_config.ed_api_token}",
+        "ED_REGION": "${user_config.ed_region}",
+        "ED_CURRENT_COURSES": "${user_config.ed_current_courses}",
+        "ED_TIMEZONE": "${user_config.ed_timezone}"
+      }
+    }
+  }
+}
