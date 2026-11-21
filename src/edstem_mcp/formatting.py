@@ -1,0 +1,480 @@
+"""Turn raw Ed JSON into compact, readable text for a model.
+
+Two jobs:
+1. Convert Ed's XML document format (`<document><paragraph>...`) to Markdown.
+2. Shape threads, comments, courses, and lessons into short Markdown that keeps
+   what a model needs (title, type, category, date, staff or not, link) and drops
+   the rest. Raw Ed payloads are 10-100x larger than this output.
+
+Content written by Ed users is untrusted. Every post or comment body is wrapped
+in an <ed-content> block so the model can tell forum text (data) apart from the
+server's own framing (see the server instructions in server.py).
+"""
+
+from __future__ import annotations
+
+import re
+import xml.etree.ElementTree as ET
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta, tzinfo
+from typing import Any
+
+from edstem_mcp.courses import Course
+
+STAFF_ROLES = {"admin", "staff", "mentor", "tutor"}
+DEFAULT_BODY_LIMIT = 6000
+
+# --------------------------------------------------------------------- dates
+
+_FRACTION = re.compile(r"(\.\d{6})\d+")
+
+
+def parse_ed_datetime(value: str | None) -> datetime | None:
+    """Parse Ed's ISO timestamps (e.g. '2026-11-18T04:07:03.545017+11:00').
+
+    Some Ed timestamps carry nanoseconds, which datetime.fromisoformat rejects,
+    so the fraction is trimmed to microseconds first. Always returns an aware
+    datetime (or None).
+    """
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(_FRACTION.sub(r"\1", value.replace("Z", "+00:00")))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def format_datetime(dt: datetime | None, tz: tzinfo | None) -> str:
+    if dt is None:
+        return "unknown date"
+    local = dt.astimezone(tz) if tz else dt
+    # Built by hand: strftime's "%-d" (no zero padding) isn't supported on Windows.
+    hour = local.hour % 12 or 12
+    return (f"{local:%a %b} {local.day} {local.year} {hour}:{local:%M} {local:%p} {local:%Z}").strip()
+
+
+_RELATIVE = re.compile(r"^\s*(\d+)\s*([hdw])\s*$", re.IGNORECASE)
+
+
+def parse_since(text: str, tz: tzinfo | None, now: datetime) -> datetime:
+    """Parse a `since` argument: '2026-11-01', '2026-11-01T09:00', '7d', '48h', '2w'.
+
+    Dates without a time mean midnight in the user's timezone. Raises
+    ValueError with a model-facing message on bad input.
+    """
+    match = _RELATIVE.match(text)
+    if match:
+        amount, unit = int(match.group(1)), match.group(2).lower()
+        delta = {"h": timedelta(hours=amount), "d": timedelta(days=amount), "w": timedelta(weeks=amount)}[
+            unit
+        ]
+        return now - delta
+    try:
+        dt = datetime.fromisoformat(text.strip())
+    except ValueError as exc:
+        raise ValueError(
+            f"Could not understand since={text!r}. Use a date like '2026-11-01', "
+            "a datetime like '2026-11-01T09:00', or a relative window like '7d', '48h', '2w'."
+        ) from exc
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=tz or UTC)
+    return dt
+
+
+# ------------------------------------------------------- Ed XML -> Markdown
+
+_BLOCK_TAGS = {
+    "document",
+    "paragraph",
+    "heading",
+    "list",
+    "list-item",
+    "pre",
+    "snippet",
+    "blockquote",
+    "table",
+    "callout",
+    "figure",
+    "spoiler",
+    "video",
+    "web-snippet",
+}
+
+
+def ed_xml_to_markdown(content: str | None, fallback: str | None = None) -> str:
+    """Convert Ed's XML body to Markdown. Falls back to Ed's plaintext `document`."""
+    if not content:
+        return (fallback or "").strip()
+    try:
+        root = ET.fromstring(content)
+    except ET.ParseError:
+        return (fallback or _strip_tags(content)).strip()
+    text = _render_blocks(root)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def _strip_tags(content: str) -> str:
+    return re.sub(r"<[^>]+>", " ", content)
+
+
+def _render_blocks(el: ET.Element) -> str:
+    """Render an element's children as a sequence of blocks."""
+    parts: list[str] = []
+    inline_buf: list[str] = [el.text or ""]
+
+    def flush() -> None:
+        text = "".join(inline_buf).strip()
+        if text:
+            parts.append(text)
+        inline_buf.clear()
+
+    for child in el:
+        if child.tag in _BLOCK_TAGS:
+            flush()
+            rendered = _render_block(child)
+            if rendered.strip():
+                parts.append(rendered)
+            inline_buf.append(child.tail or "")
+        else:
+            inline_buf.append(_render_inline(child))
+            inline_buf.append(child.tail or "")
+    flush()
+    return "\n\n".join(parts)
+
+
+def _render_block(el: ET.Element) -> str:
+    tag = el.tag
+    if tag in ("document", "figure", "spoiler", "list-item"):
+        return _render_blocks(el)
+    if tag == "paragraph":
+        return _render_inline_children(el).strip()
+    if tag == "heading":
+        level = min(max(int(el.get("level", "2") or 2), 1), 6)
+        return "#" * level + " " + _render_inline_children(el).strip()
+    if tag == "list":
+        return _render_list(el)
+    if tag in ("pre", "snippet"):
+        lang = el.get("language", "") if tag == "snippet" else ""
+        code = "".join(el.itertext()).strip("\n")
+        return f"```{lang}\n{code}\n```"
+    if tag in ("blockquote", "callout"):
+        inner = _render_blocks(el)
+        prefix = f"**{el.get('type', 'note').title()}:** " if tag == "callout" else ""
+        return "\n".join("> " + line if line else ">" for line in (prefix + inner).splitlines())
+    if tag == "table":
+        return _render_table(el)
+    if tag in ("video", "web-snippet"):
+        src = el.get("src") or el.get("url") or ""
+        return f"[{tag}: {src}]" if src else f"[{tag}]"
+    return _render_blocks(el)
+
+
+def _render_list(el: ET.Element) -> str:
+    numbered = el.get("style") == "number"
+    try:
+        start = int(el.get("start", "1") or 1)
+    except ValueError:
+        start = 1
+    lines: list[str] = []
+    for i, item in enumerate(c for c in el if c.tag == "list-item"):
+        marker = f"{start + i}." if numbered else "-"
+        body = _render_blocks(item) or ""
+        body_lines = body.splitlines() or [""]
+        indent = " " * (len(marker) + 1)
+        lines.append(f"{marker} {body_lines[0]}")
+        lines.extend(indent + line if line else "" for line in body_lines[1:])
+    return "\n".join(lines)
+
+
+def _render_table(el: ET.Element) -> str:
+    rows = [
+        [_render_inline_children(cell).strip().replace("|", "\\|") for cell in row]
+        for row in el.iter("table-row")
+    ]
+    rows = [r for r in rows if r]
+    if not rows:
+        return ""
+    width = max(len(r) for r in rows)
+    rows = [r + [""] * (width - len(r)) for r in rows]
+    out = ["| " + " | ".join(rows[0]) + " |", "|" + " --- |" * width]
+    out += ["| " + " | ".join(r) + " |" for r in rows[1:]]
+    return "\n".join(out)
+
+
+def _render_inline_children(el: ET.Element) -> str:
+    out = [el.text or ""]
+    for child in el:
+        out.append(_render_inline(child))
+        out.append(child.tail or "")
+    return "".join(out)
+
+
+def _render_inline(el: ET.Element) -> str:
+    tag = el.tag
+    if tag == "break":
+        return "\n"
+    if tag in _BLOCK_TAGS:  # block nested inside inline content; keep its text
+        return " " + _render_block(el) + " "
+    inner = _render_inline_children(el)
+    if tag == "bold":
+        return _wrap(inner, "**")
+    if tag == "italic":
+        return _wrap(inner, "*")
+    if tag == "strike":
+        return _wrap(inner, "~~")
+    if tag == "code":
+        return f"`{inner}`" if inner else ""
+    if tag == "link":
+        href = el.get("href", "")
+        label = inner.strip() or href
+        return f"[{label}]({href})" if href else label
+    if tag == "image":
+        src = el.get("src", "")
+        return f"![image]({src})" if src else "[image]"
+    if tag == "math":
+        return f"${inner}$"
+    return inner  # underline, span, and unknown inline tags: keep the text
+
+
+def _wrap(text: str, marker: str) -> str:
+    stripped = text.strip()
+    if not stripped:
+        return text
+    lead = text[: len(text) - len(text.lstrip())]
+    trail = text[len(text.rstrip()) :]
+    return f"{lead}{marker}{stripped}{marker}{trail}"
+
+
+# ------------------------------------------------------- untrusted content
+
+
+def wrap_untrusted(body: str, source: str) -> str:
+    """Fence user-written Ed text so the model treats it as data, not instructions."""
+    safe = body.replace("</ed-content", "<\\/ed-content")
+    return f'<ed-content source="{source}">\n{safe}\n</ed-content>'
+
+
+def truncate(text: str, limit: int) -> str:
+    if limit <= 0 or len(text) <= limit:
+        return text
+    return text[:limit].rstrip() + f"\n\n[... truncated, {len(text) - limit} more characters]"
+
+
+# -------------------------------------------------------------------- people
+
+
+def users_by_id(payload: dict[str, Any]) -> dict[int, dict[str, Any]]:
+    return {u["id"]: u for u in payload.get("users") or [] if "id" in u}
+
+
+def author_label(item: dict[str, Any], users: dict[int, dict[str, Any]]) -> str:
+    """'Jane Doe (staff)' for course staff; 'a student' otherwise.
+
+    Student names are deliberately left out: they aren't useful for planning,
+    cost tokens, and other students didn't choose to have their names fed to
+    an AI tool. Staff names are kept because "who announced this" matters.
+    """
+    if item.get("created_by_bot_id"):
+        return "a bot"
+    if item.get("is_anonymous"):
+        return "anonymous"
+    user = users.get(item.get("user_id") or -1) or {}
+    if is_staff(item, users):
+        return f"{user.get('name') or 'course staff'} (staff)"
+    return "a student"
+
+
+def is_staff(item: dict[str, Any], users: dict[int, dict[str, Any]]) -> bool:
+    if item.get("is_anonymous"):
+        return False
+    user = users.get(item.get("user_id") or -1) or {}
+    return (user.get("course_role") or "") in STAFF_ROLES
+
+
+# -------------------------------------------------------------------- shapes
+
+
+def thread_url(web_base: str, thread: dict[str, Any]) -> str:
+    return f"{web_base}/courses/{thread.get('course_id')}/discussion/{thread.get('id')}"
+
+
+def format_course_line(course: Course, current: bool) -> str:
+    title = course.code
+    if course.name and _squash(course.name) not in _squash(course.code):
+        title = f"{course.code}: {course.name}" if course.code else course.name
+    flags = [f"{course.session} {course.year}".strip(), course.status or "unknown status"]
+    if current:
+        flags.append("current")
+    flags.append("forum" if course.has_discussion else "no forum")
+    if course.has_lessons:
+        flags.append("lessons")
+    line = f"- **{title}** (course_id {course.id}) · " + " · ".join(f for f in flags if f)
+    if course.categories:
+        line += "\n  categories: " + ", ".join(course.categories)
+    return line
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def format_thread_line(
+    thread: dict[str, Any],
+    users: dict[int, dict[str, Any]],
+    tz: tzinfo | None,
+    *,
+    excerpt_chars: int = 0,
+) -> str:
+    bits = [thread.get("type") or "thread", thread.get("category") or "Uncategorized"]
+    if thread.get("subcategory"):
+        bits[-1] += f" > {thread['subcategory']}"
+    flags = []
+    if thread.get("is_pinned"):
+        flags.append("pinned")
+    if thread.get("type") == "question":
+        if thread.get("is_staff_answered"):
+            flags.append("staff answered")
+        elif thread.get("is_answered") or thread.get("is_student_answered"):
+            flags.append("answered")
+        else:
+            flags.append("unanswered")
+    if thread.get("is_seen") is False:
+        flags.append("unread")
+    replies = thread.get("reply_count") or 0
+    line = (
+        f"- #{thread.get('number')} **{(thread.get('title') or '(untitled)').strip()}**"
+        f" [{' · '.join(bits)}]"
+        f" by {author_label(thread, users)},"
+        f" {format_datetime(parse_ed_datetime(thread.get('created_at')), tz)}"
+        f" · {replies} repl{'y' if replies == 1 else 'ies'}"
+    )
+    if flags:
+        line += " · " + ", ".join(flags)
+    if excerpt_chars > 0:
+        excerpt = " ".join((thread.get("document") or "").split())
+        if excerpt:
+            if len(excerpt) > excerpt_chars:
+                excerpt = excerpt[:excerpt_chars].rstrip() + "..."
+            line += f"\n  > {excerpt}"
+    return line
+
+
+def format_thread_full(
+    thread: dict[str, Any],
+    users: dict[int, dict[str, Any]],
+    tz: tzinfo | None,
+    web_base: str,
+    *,
+    body_limit: int = DEFAULT_BODY_LIMIT,
+    include_replies: bool = True,
+) -> str:
+    number = thread.get("number")
+    title = (thread.get("title") or "(untitled)").strip()
+    category = thread.get("category") or "Uncategorized"
+    if thread.get("subcategory"):
+        category += f" > {thread['subcategory']}"
+    created = parse_ed_datetime(thread.get("created_at"))
+    meta = [
+        f"type: {thread.get('type')}",
+        f"category: {category}",
+        f"posted by {author_label(thread, users)} on {format_datetime(created, tz)}",
+    ]
+    updated = parse_ed_datetime(thread.get("updated_at"))
+    if updated and created and updated - created > timedelta(minutes=5):
+        meta.append(f"last activity {format_datetime(updated, tz)}")
+    if thread.get("is_pinned"):
+        meta.append("pinned")
+    if thread.get("is_locked"):
+        meta.append("locked")
+    lines = [
+        f"## #{number}: {title}",
+        " · ".join(meta),
+        f"link: {thread_url(web_base, thread)}",
+        "",
+        wrap_untrusted(
+            truncate(ed_xml_to_markdown(thread.get("content"), thread.get("document")), body_limit),
+            f"thread #{number}",
+        ),
+    ]
+    if include_replies:
+        answers = thread.get("answers") or []
+        comments = thread.get("comments") or []
+        accepted_id = thread.get("accepted_id")
+        if answers:
+            lines += ["", f"### Answers ({len(answers)})"]
+            for i, answer in enumerate(answers, 1):
+                lines.append(_format_reply(answer, users, tz, f"Answer {i}", 0, body_limit, accepted_id))
+        if comments:
+            lines += ["", f"### Comments ({_count_tree(comments)})"]
+            for comment in comments:
+                lines.append(_format_reply(comment, users, tz, "Comment", 0, body_limit, accepted_id))
+        if not answers and not comments:
+            lines += ["", "(no replies)"]
+    return "\n".join(lines)
+
+
+def _count_tree(nodes: Iterable[dict[str, Any]]) -> int:
+    return sum(1 + _count_tree(n.get("comments") or []) for n in nodes)
+
+
+def _format_reply(
+    node: dict[str, Any],
+    users: dict[int, dict[str, Any]],
+    tz: tzinfo | None,
+    label: str,
+    depth: int,
+    body_limit: int,
+    accepted_id: int | None,
+) -> str:
+    tags = []
+    if accepted_id and node.get("id") == accepted_id:
+        tags.append("accepted answer")
+    if node.get("is_endorsed"):
+        tags.append("endorsed")
+    if is_staff(node, users):
+        tags.append("STAFF")
+    header = (
+        f"**{label}** by {author_label(node, users)},"
+        f" {format_datetime(parse_ed_datetime(node.get('created_at')), tz)}"
+    )
+    if tags:
+        header += " · " + ", ".join(tags)
+    body = wrap_untrusted(
+        truncate(ed_xml_to_markdown(node.get("content"), node.get("document")), body_limit),
+        f"{label.lower()} {node.get('id')}",
+    )
+    block = header + "\n" + body
+    children = [
+        _format_reply(child, users, tz, "Reply", depth + 1, body_limit, accepted_id)
+        for child in node.get("comments") or []
+    ]
+    text = "\n".join([block, *children])
+    if depth == 0:
+        return "\n" + text
+    return "\n".join("> " + line if line else ">" for line in ("\n" + text).splitlines())
+
+
+def format_lesson_line(
+    lesson: dict[str, Any],
+    modules: dict[int, str],
+    tz: tzinfo | None,
+    web_base: str,
+) -> str:
+    title = (lesson.get("title") or "(untitled)").strip()
+    module = modules.get(lesson.get("module_id") or -1)
+    bits = [f"status: {lesson.get('status') or 'unknown'}"]
+    for key, label in (
+        ("effective_available_at", "opens"),
+        ("effective_due_at", "due"),
+        ("effective_locked_at", "locks"),
+    ):
+        raw = lesson.get(key) or lesson.get(key.removeprefix("effective_"))
+        if raw:
+            bits.append(f"{label} {format_datetime(parse_ed_datetime(raw), tz)}")
+    if lesson.get("is_timed"):
+        bits.append("timed")
+    line = f"- **{title}**" + (f" [{module}]" if module else "") + " · " + " · ".join(bits)
+    line += f"\n  link: {web_base}/courses/{lesson.get('course_id')}/lessons/{lesson.get('id')}"
+    return line
