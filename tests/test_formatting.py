@@ -158,3 +158,39 @@ class TestShapes:
     def test_truncate(self):
         assert fmt.truncate("abcdef", 3).startswith("abc\n\n[... truncated, 3 more")
         assert fmt.truncate("abc", 0) == "abc"
+
+
+def test_iter_replies_walks_nested_comments():
+    t = thread(
+        1,
+        answers=[reply(1, type="answer", children=[reply(2, children=[reply(3)])])],
+        comments=[reply(4)],
+    )
+    assert [(n["id"], kind) for n, kind in fmt.iter_replies(t)] == [
+        (1, "answer"),
+        (2, "reply"),
+        (3, "reply"),
+        (4, "comment"),
+    ]
+
+
+def test_format_recent_replies_tags_and_fences():
+    staff_answer = reply(7, type="answer", user_id=STAFF_ID, text="Use batch size 8")
+    student = reply(8, text="thanks!", endorsed=True, created_at="2026-11-18T13:00:00+11:00")
+    t = {**thread(5, title="Batching?"), "accepted_id": 7}
+    out = fmt.format_recent_replies(
+        t,
+        [(student, "comment"), (staff_answer, "answer")],
+        fmt.users_by_id({"users": users()}),
+        CHICAGO,
+        "https://e/us",
+        1000,
+    )
+    assert out.startswith("## #5: Batching?")
+    assert "2 new replies" in out
+    assert out.index("Use batch size 8") < out.index("thanks!")  # oldest first
+    assert "accepted answer, STAFF" in out and "endorsed" in out
+    assert out.count("<ed-content") == 2
+    assert "<ed-content" not in fmt.format_recent_replies(
+        t, [(student, "comment")], fmt.users_by_id({"users": users()}), CHICAGO, "x", 0
+    )

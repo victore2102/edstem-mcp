@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
@@ -419,19 +419,7 @@ def _format_reply(
     body_limit: int,
     accepted_id: int | None,
 ) -> str:
-    tags = []
-    if accepted_id and node.get("id") == accepted_id:
-        tags.append("accepted answer")
-    if node.get("is_endorsed"):
-        tags.append("endorsed")
-    if is_staff(node, users):
-        tags.append("STAFF")
-    header = (
-        f"**{label}** by {author_label(node, users)},"
-        f" {format_datetime(parse_ed_datetime(node.get('created_at')), tz)}"
-    )
-    if tags:
-        header += " · " + ", ".join(tags)
+    header = _reply_header(node, users, tz, label, accepted_id)
     block = header + "\n" + _body(node, body_limit, f"{label.lower()} {node.get('id')}")
     children = [
         _format_reply(child, users, tz, "Reply", depth + 1, body_limit, accepted_id)
@@ -441,6 +429,72 @@ def _format_reply(
     if depth == 0:
         return "\n" + text
     return "\n".join("> " + line if line else ">" for line in ("\n" + text).splitlines())
+
+
+def reply_tags(node: dict[str, Any], users: dict[int, dict[str, Any]], accepted_id: int | None) -> list[str]:
+    tags = []
+    if accepted_id and node.get("id") == accepted_id:
+        tags.append("accepted answer")
+    if node.get("is_endorsed"):
+        tags.append("endorsed")
+    if is_staff(node, users):
+        tags.append("STAFF")
+    return tags
+
+
+def _reply_header(
+    node: dict[str, Any],
+    users: dict[int, dict[str, Any]],
+    tz: tzinfo | None,
+    label: str,
+    accepted_id: int | None,
+) -> str:
+    header = (
+        f"**{label}** by {author_label(node, users)},"
+        f" {format_datetime(parse_ed_datetime(node.get('created_at')), tz)}"
+    )
+    tags = reply_tags(node, users, accepted_id)
+    return header + (" · " + ", ".join(tags) if tags else "")
+
+
+def iter_replies(thread: dict[str, Any]) -> Iterator[tuple[dict[str, Any], str]]:
+    """Every answer and comment in a thread, nested replies included, as (reply, kind).
+
+    kind is "answer" or "comment" for top-level replies and "reply" for nested ones.
+    """
+
+    def walk(nodes: list[dict[str, Any]] | None, kind: str) -> Iterator[tuple[dict[str, Any], str]]:
+        for node in nodes or []:
+            yield node, kind
+            yield from walk(node.get("comments"), "reply")
+
+    yield from walk(thread.get("answers"), "answer")
+    yield from walk(thread.get("comments"), "comment")
+
+
+def format_recent_replies(
+    thread: dict[str, Any],
+    replies: list[tuple[dict[str, Any], str]],
+    users: dict[int, dict[str, Any]],
+    tz: tzinfo | None,
+    web_base: str,
+    body_limit: int,
+) -> str:
+    """A thread header followed by only the given (new) replies, oldest first."""
+    created = format_datetime(parse_ed_datetime(thread.get("created_at")), tz)
+    lines = [
+        f"## #{thread.get('number')}: {(thread.get('title') or '(untitled)').strip()}",
+        f"{thread.get('type')} · {_category(thread)} · posted by {author_label(thread, users)} on {created}",
+        f"link: {thread_url(web_base, thread)}",
+        f"{len(replies)} new repl{'y' if len(replies) == 1 else 'ies'}:",
+    ]
+    accepted_id = thread.get("accepted_id")
+    for node, kind in sorted(replies, key=lambda r: r[0].get("created_at") or ""):
+        lines.append("")
+        lines.append(_reply_header(node, users, tz, kind.title(), accepted_id))
+        if body_limit > 0:
+            lines.append(_body(node, body_limit, f"{kind} {node.get('id')}"))
+    return "\n".join(lines)
 
 
 def format_lesson_line(
