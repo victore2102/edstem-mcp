@@ -95,8 +95,8 @@ been confirmed), run the setup helper instead:
    open `/plugins` in Codex and install **edstem**. Start a new session afterwards.
 3. **Check it works:** ask *"What are my current Ed courses?"*
 
-Codex plugin support for local MCP servers hasn't been confirmed yet. If the plugin
-doesn't load, use the setup helper, which is known to work with Codex:
+If the plugin doesn't load (for example, in a newer Codex version that changes the plugin
+format), use the setup helper instead:
 `uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp setup --client codex`.
 
 ### Other ways to install
@@ -262,17 +262,24 @@ to Ed over HTTPS.
 
 ### Changing or removing it
 
-- **Rotate:**
-  1. Create a new token on Ed.
-  2. Run `edstem-mcp token set`.
+- **Replace it with a new token:**
+  1. Create a new token on Ed (Settings > API Tokens).
+  2. Save it where your install keeps it:
+     - **Copilot or Codex plugin, or the setup helper's default:** run
+       `edstem-mcp token set` and paste it.
+     - **Claude Code plugin:** run `/plugin configure edstem@edstem-mcp` in Claude Code
+       and paste it. Claude Code keeps its own copy, which `token status` can't see. It
+       restarts the server for you, so the new token applies right away.
+     - **Token in a client config or environment variable:** edit it there, then restart
+       your AI client.
   3. Delete the old token on Ed.
 
-  Restart your AI client to switch right away. Without a restart, a running server keeps
-  the old token until Ed rejects it, reports that once, then uses the new one.
+  With the credential store there's no need to restart either. The running server keeps
+  using the old token until you delete it on Ed. The next request fails once with "Ed
+  rejected the API token", and the request after that uses the new one. Restart your AI
+  client if you want it to switch straight away.
 - **Check:** `edstem-mcp token status`.
 - **Remove:** `edstem-mcp token delete`, then delete the token on Ed.
-- **Claude Code plugin users:** Claude Code keeps its own copy. Change it in the plugin's
-  settings (`/plugin`). `token status` can't see that copy.
 - **By hand:**
   - **macOS:** Keychain Access, search `edstem-mcp`.
   - **Windows:** Credential Manager → Windows Credentials → `edstem-mcp`.
@@ -311,7 +318,7 @@ to Ed over HTTPS.
 | Symptom | Fix |
 |---|---|
 | "No Ed API token found" | Run `edstem-mcp token set`, then try again (no restart needed). `edstem-mcp token status` shows what the server can see. |
-| "Ed rejected the API token" | The token is wrong or was revoked. Create a new one. The error says where the rejected token came from. Credential store: run `token set`, then try again. Client config or Claude Code plugin settings: update it there, then restart the client. |
+| "Ed rejected the API token" | The token is wrong or was revoked. Create a new one. The error says where the rejected token came from. Credential store: run `token set`, then try again. Claude Code plugin: run `/plugin configure edstem@edstem-mcp`, then try again. Client config: update it there, then restart the client. |
 | The server doesn't start, or `uvx: command not found` | Install uv, then restart your AI client so it picks up the new PATH. |
 | Wrong courses show as "current" | Set `ED_CURRENT_COURSES` to the IDs from `list_courses(scope="all")`. |
 

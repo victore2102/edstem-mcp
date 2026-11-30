@@ -103,7 +103,7 @@ Docs: <https://code.claude.com/docs/en/mcp>
 
 ## OpenAI Codex (CLI, app, and IDE extension share one config)
 
-**Plugin (includes the digest skills; not yet confirmed for local servers):**
+**Plugin (includes the digest skills):**
 
 ```sh
 codex plugin marketplace add victore2102/edstem-mcp
@@ -258,7 +258,7 @@ credential store.
 | Tool error "No Ed API token found" | Neither the client config nor the credential store has a token. Run `edstem-mcp token set` and try again (no restart needed), or check the `env` section. If you reference a shell variable, restart the client from a shell where it's exported. `edstem-mcp token status` shows what the server can see. |
 | macOS asks whether `python` may access the keychain item `edstem-mcp` | Expected the first time; choose **Always Allow**. |
 | `token set` says no credential store is available (Linux servers, WSL) | Use the `ED_API_TOKEN` environment variable instead. |
-| "Ed rejected the API token" | The token is wrong or was revoked. Create a new one. If the error says it came from the credential store, run `edstem-mcp token set` and try again. Otherwise update it where your client config (or the Claude Code plugin's settings) sets it, then restart the client. |
+| "Ed rejected the API token" | The token is wrong or was revoked. Create a new one. If the error says it came from the credential store, run `edstem-mcp token set` and try again. For the Claude Code plugin, run `/plugin configure edstem@edstem-mcp` and try again. Otherwise update it where your client config sets it, then restart the client. |
 | Token "arrived as the literal text `${ED_API_TOKEN}`" | The client didn't substitute the variable. Either it isn't set where the client was started (on macOS, start the client from a terminal), or the client doesn't support references. Store the value instead. |
 | Server won't start / `uvx: command not found` | Install uv, then restart the client so it picks up the new PATH. |
 | Wrong courses show as "current" | Set `ED_CURRENT_COURSES` to the course IDs from `list_courses(scope="all")`. |
