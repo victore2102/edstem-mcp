@@ -11,8 +11,6 @@ in an <ed-content> block so the model can tell forum text (data) apart from the
 server's own framing (see the server instructions in server.py).
 """
 
-from __future__ import annotations
-
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Iterator
@@ -306,6 +304,14 @@ def _squash(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
+def _title(thread: dict[str, Any]) -> str:
+    return (thread.get("title") or "(untitled)").strip()
+
+
+def _heading(thread: dict[str, Any]) -> str:
+    return f"## #{thread.get('number')}: {_title(thread)}"
+
+
 def _category(thread: dict[str, Any]) -> str:
     category = thread.get("category") or "Uncategorized"
     if thread.get("subcategory"):
@@ -341,7 +347,7 @@ def format_thread_line(
         flags.append("unread")
     replies = thread.get("reply_count") or 0
     line = (
-        f"- #{thread.get('number')} **{(thread.get('title') or '(untitled)').strip()}**"
+        f"- #{thread.get('number')} **{_title(thread)}**"
         f" [{thread.get('type') or 'thread'} · {_category(thread)}]"
         f" by {author_label(thread, users)},"
         f" {format_datetime(parse_ed_datetime(thread.get('created_at')), tz)}"
@@ -368,22 +374,26 @@ def format_thread_full(
     include_replies: bool = True,
 ) -> str:
     number = thread.get("number")
-    title = (thread.get("title") or "(untitled)").strip()
     created = parse_ed_datetime(thread.get("created_at"))
     meta = [
         f"type: {thread.get('type')}",
         f"category: {_category(thread)}",
         f"posted by {author_label(thread, users)} on {format_datetime(created, tz)}",
     ]
-    updated = parse_ed_datetime(thread.get("updated_at"))
-    if updated and created and updated - created > timedelta(minutes=5):
-        meta.append(f"last activity {format_datetime(updated, tz)}")
+    # Ed's thread `updated_at` also moves when nobody replied (e.g. views), so the
+    # latest reply's own timestamp is the only reliable "last activity".
+    latest = max(
+        (d for node, _ in iter_replies(thread) if (d := parse_ed_datetime(node.get("created_at")))),
+        default=None,
+    )
+    if latest:
+        meta.append(f"latest reply {format_datetime(latest, tz)}")
     if thread.get("is_pinned"):
         meta.append("pinned")
     if thread.get("is_locked"):
         meta.append("locked")
     lines = [
-        f"## #{number}: {title}",
+        _heading(thread),
         " · ".join(meta),
         f"link: {thread_url(web_base, thread)}",
         "",
@@ -483,7 +493,7 @@ def format_recent_replies(
     """A thread header followed by only the given (new) replies, oldest first."""
     created = format_datetime(parse_ed_datetime(thread.get("created_at")), tz)
     lines = [
-        f"## #{thread.get('number')}: {(thread.get('title') or '(untitled)').strip()}",
+        _heading(thread),
         f"{thread.get('type')} · {_category(thread)} · posted by {author_label(thread, users)} on {created}",
         f"link: {thread_url(web_base, thread)}",
         f"{len(replies)} new repl{'y' if len(replies) == 1 else 'ies'}:",

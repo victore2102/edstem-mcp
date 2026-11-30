@@ -194,3 +194,10 @@ def test_format_recent_replies_tags_and_fences():
     assert "<ed-content" not in fmt.format_recent_replies(
         t, [(student, "comment")], fmt.users_by_id({"users": users()}), CHICAGO, "x", 0
     )
+
+
+def test_thread_full_latest_reply_ignores_updated_at():
+    t = thread(3, updated_at="2026-11-30T10:00:00+11:00")  # bumped by views, no replies
+    assert "latest reply" not in fmt.format_thread_full(t, {}, CHICAGO, "x")
+    t = thread(4, comments=[reply(1, created_at="2026-11-19T09:00:00+11:00")])
+    assert "latest reply Wed Nov 18 2026 4:00 PM CST" in fmt.format_thread_full(t, {}, CHICAGO, "x")

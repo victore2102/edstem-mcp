@@ -126,6 +126,8 @@ replies, and staff replies are labeled.
 | `include_replies` | bool | `true` | |
 
 Bodies longer than 6000 characters are truncated, with a note saying how much was cut.
+The header line shows when the newest reply was posted ("latest reply ..."). It uses the
+replies' own timestamps, because Ed's thread `updated_at` also changes when nobody replied.
 
 ---
 
