@@ -20,34 +20,21 @@ from edstem_mcp.config import Settings
 logger = logging.getLogger(__name__)
 
 MAX_PAGE_SIZE = 100  # Ed silently caps `limit` at 100
-LIST_FILTERS = ("unread", "unanswered", "unresolved", "starred", "watching", "mine")
 
 _RETRY_STATUSES = {429, 502, 503, 504}
 _MAX_RETRIES = 2
 
 
 class EdAPIError(Exception):
-    """An Ed API request failed. `str(err)` is safe to show the model."""
+    """An Ed API request failed. `str(err)` is safe to show the model.
+
+    `status_code` is the HTTP status (None for network errors). A rejected token
+    is reported as 401 even though Ed sends it as 400 with code "bad_token".
+    """
 
     def __init__(self, message: str, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
-
-
-class EdAuthError(EdAPIError):
-    """401: the token is missing, wrong, or revoked."""
-
-
-class EdPermissionError(EdAPIError):
-    """403: the user can't see this course or thread."""
-
-
-class EdNotFoundError(EdAPIError):
-    """404: no such course or thread."""
-
-
-class EdRateLimitError(EdAPIError):
-    """429 after retries were exhausted."""
 
 
 class EdClient:
@@ -60,7 +47,6 @@ class EdClient:
         transport: httpx.AsyncBaseTransport | None = None,
         timeout: float = 20.0,
     ) -> None:
-        self._settings = settings
         self._http = httpx.AsyncClient(
             base_url=settings.api_base_url,
             headers={
@@ -81,8 +67,6 @@ class EdClient:
     async def aclose(self) -> None:
         await self._http.aclose()
 
-    # ------------------------------------------------------------------ core
-
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         params = {k: v for k, v in (params or {}).items() if v is not None}
         for attempt in range(_MAX_RETRIES + 1):
@@ -95,12 +79,7 @@ class EdClient:
 
             if response.status_code in _RETRY_STATUSES and attempt < _MAX_RETRIES:
                 delay = _retry_delay(response, attempt)
-                logger.warning(
-                    "Ed returned %s for %s; retrying in %.1fs",
-                    response.status_code,
-                    path,
-                    delay,
-                )
+                logger.warning("Ed returned %s for %s; retrying in %.1fs", response.status_code, path, delay)
                 await anyio.sleep(delay)
                 continue
             break
@@ -110,8 +89,6 @@ class EdClient:
             return response.json()
         except ValueError as exc:
             raise EdAPIError(f"Ed returned a non-JSON response for {path}.") from exc
-
-    # ------------------------------------------------------------- endpoints
 
     async def get_user(self) -> dict[str, Any]:
         """Profile plus every enrolled course: GET /user."""
@@ -123,13 +100,12 @@ class EdClient:
         *,
         limit: int = 30,
         offset: int = 0,
-        sort: str = "new",
         filter: str | None = None,
         category: str | None = None,
     ) -> dict[str, Any]:
         """One page of a course's threads: GET /courses/{id}/threads.
 
-        Ed always lists pinned threads first, then the rest in `sort` order.
+        Ed always lists pinned threads first, then the rest newest first.
         `filter` and `category` are applied server-side. Thread type is not
         (Ed ignores `type=`), so callers filter by type themselves.
         """
@@ -138,7 +114,7 @@ class EdClient:
             {
                 "limit": min(max(limit, 1), MAX_PAGE_SIZE),
                 "offset": max(offset, 0),
-                "sort": sort,
+                "sort": "new",
                 "filter": filter,
                 "category": category,
             },
@@ -184,18 +160,18 @@ def _raise_for_status(response: httpx.Response, path: str) -> None:
     # A malformed or revoked token is a 400 with code "bad_token", not a 401.
     code, ed_message = _error_body(response)
     if status == 401 or code == "bad_token":
-        raise EdAuthError(
+        raise EdAPIError(
             f"Ed rejected the API token ({status}: {ed_message or 'unauthorized'}). It may be "
             "wrong or revoked. Create a new one in Ed under Settings > API Tokens and update "
             "ED_API_TOKEN.",
-            status,
+            401,
         )
     if status == 403:
-        raise EdPermissionError(f"You don't have access to this on Ed (403: {path}).", status)
+        raise EdAPIError(f"You don't have access to this on Ed (403: {path}).", status)
     if status == 404:
-        raise EdNotFoundError(f"Not found on Ed (404: {path}).", status)
+        raise EdAPIError(f"Not found on Ed (404: {path}).", status)
     if status == 429:
-        raise EdRateLimitError("Ed is rate limiting requests (429). Wait a minute and try again.", status)
+        raise EdAPIError("Ed is rate limiting requests (429). Wait a minute and try again.", status)
     detail = f": {ed_message}" if ed_message else ""
     raise EdAPIError(f"Ed returned HTTP {status} for {path}{detail}.", status)
 

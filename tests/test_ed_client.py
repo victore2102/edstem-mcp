@@ -4,14 +4,7 @@ import respx
 from conftest import API
 
 from edstem_mcp import ed_client
-from edstem_mcp.ed_client import (
-    EdAPIError,
-    EdAuthError,
-    EdClient,
-    EdNotFoundError,
-    EdPermissionError,
-    EdRateLimitError,
-)
+from edstem_mcp.ed_client import EdAPIError, EdClient
 
 pytestmark = pytest.mark.anyio
 
@@ -58,19 +51,14 @@ async def test_thread_endpoints(settings):
 
 
 @pytest.mark.parametrize(
-    ("status", "error", "text"),
-    [
-        (401, EdAuthError, "API token"),
-        (403, EdPermissionError, "access"),
-        (404, EdNotFoundError, "Not found"),
-        (500, EdAPIError, "HTTP 500"),
-    ],
+    ("status", "text"),
+    [(401, "API token"), (403, "access"), (404, "Not found"), (500, "HTTP 500")],
 )
 @respx.mock
-async def test_error_mapping(settings, status, error, text):
+async def test_error_mapping(settings, status, text):
     respx.get(f"{API}/user").mock(return_value=httpx.Response(status))
     async with EdClient(settings) as ed:
-        with pytest.raises(error, match=text) as exc:
+        with pytest.raises(EdAPIError, match=text) as exc:
             await ed.get_user()
     assert exc.value.status_code == status
     assert "test-token" not in str(exc.value)
@@ -90,8 +78,9 @@ async def test_retries_429_then_succeeds(settings):
 async def test_gives_up_after_retries(settings):
     route = respx.get(f"{API}/user").mock(return_value=httpx.Response(429))
     async with EdClient(settings) as ed:
-        with pytest.raises(EdRateLimitError):
+        with pytest.raises(EdAPIError, match="rate limiting") as exc:
             await ed.get_user()
+    assert exc.value.status_code == 429
     assert route.call_count == 3
 
 
@@ -109,8 +98,9 @@ async def test_bad_token_400_is_auth_error(settings):
         return_value=httpx.Response(400, json={"code": "bad_token", "message": "Invalid token"})
     )
     async with EdClient(settings) as ed:
-        with pytest.raises(EdAuthError, match="Invalid token"):
+        with pytest.raises(EdAPIError, match="Invalid token") as exc:
             await ed.get_user()
+    assert exc.value.status_code == 401
 
 
 @respx.mock
