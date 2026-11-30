@@ -1,0 +1,12 @@
+{
+  "name": "edstem-mcp",
+  "interface": { "displayName": "Ed Discussion (edstem-mcp)" },
+  "plugins": [
+    {
+      "name": "edstem",
+      "source": { "source": "url", "url": "https://github.com/victore2102/edstem-mcp.git" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_USE" },
+      "category": "Productivity"
+    }
+  ]
+}
