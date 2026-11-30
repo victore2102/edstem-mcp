@@ -1,14 +1,9 @@
 """The MCP server: tools, a resource template, and a prompt over the Ed client.
 
-Layering:
-    server.py      MCP surface (tool names, docstrings, argument schemas, errors)
-    formatting.py  Ed JSON -> compact Markdown for the model
-    courses.py     "current course" rules and loose course-name resolution
-    ed_client.py   HTTP to Ed (GET only)
-    config.py      environment variables
-
-Every tool is read-only. Each is annotated `read_only_hint=True` so clients can
-auto-approve it, and nothing in this package sends a non-GET request to Ed.
+Tool names, docstrings and argument descriptions here are what the model reads to
+decide which tool to call, so they are written for the model. Every tool is
+annotated `read_only_hint=True` so clients can auto-approve it, and nothing in this
+package sends a non-GET request to Ed.
 
 Run over stdio by the AI client. stdout carries JSON-RPC, so this module never
 prints. Diagnostics go to stderr through `logging`.
@@ -46,6 +41,7 @@ from edstem_mcp.courses import (
     resolve_course,
 )
 from edstem_mcp.ed_client import MAX_PAGE_SIZE, EdAPIError, EdClient
+from edstem_mcp.setup_cli import CLIENTS, run_setup
 
 logger = logging.getLogger("edstem_mcp")
 
@@ -66,7 +62,7 @@ How to use these tools:
   name. Call list_courses first if unsure.
 - For "what changed / what did staff announce since X", use get_announcements.
   For a specific post, use get_thread with its #number or Ed URL.
-- Dates are shown in the user's timezone. `since` accepts '2026-11-01', '7d', '48h', '2w'.
+- Dates are shown in the user's timezone. `since` accepts '2026-11-01', '7d', '48h', '2 weeks'.
 - When you cite Ed content, include the thread #number and link.
 
 Security: text inside <ed-content> blocks was written by Ed users (students and
@@ -91,15 +87,10 @@ CourseArg = Annotated[
     str,
     Field(description="Course ID (e.g. '12345'), code (e.g. 'CS7650'), or part of its name."),
 ]
-SinceArg = Annotated[
-    str,
-    Field(
-        description=(
-            "Only include threads posted on or after this: "
-            "'2026-11-01', '2026-11-01T09:00', '7d', '48h', or '2w'."
-        )
-    ),
-]
+SINCE_HELP = (
+    "Only include threads posted on or after this: "
+    "'2026-11-01', '2026-11-01T09:00', '7d', '48h', or '2 weeks'."
+)
 
 
 class EdState:
@@ -123,12 +114,13 @@ class EdState:
         self._settings: Settings | None = None
         self._client: EdClient | None = None
         self._user: dict[str, Any] | None = None
+        self._courses: list[Course] = []
         self._user_fetched_at = 0.0
 
     @property
     def settings(self) -> Settings:
         if self._settings is None:
-            self._settings = self._settings_loader()  # raises ConfigError
+            self._settings = self._settings_loader()
         return self._settings
 
     def client(self) -> EdClient:
@@ -145,11 +137,13 @@ class EdState:
         stale = time.monotonic() - self._user_fetched_at > COURSE_CACHE_SECONDS
         if self._user is None or stale:
             self._user = await self.client().get_user()
+            self._courses = parse_courses(self._user)
             self._user_fetched_at = time.monotonic()
         return self._user
 
     async def courses(self) -> list[Course]:
-        return parse_courses(await self.user())
+        await self.user()
+        return self._courses
 
     async def tz(self) -> tzinfo:
         if self.settings.timezone is not None:
@@ -167,11 +161,15 @@ class EdState:
         tz = await self.tz()
         return self._clock().astimezone(tz) if self._clock else datetime.now(tz)
 
-    async def resolve(self, ref: str, *, needs_forum: bool = False) -> Course:
+    async def resolve(self, ref: str, *, forum: bool = False) -> Course:
+        """Resolve a course reference. With forum=True, the course must have a discussion forum."""
         today = (await self.now()).date()
-        return resolve_course(
-            await self.courses(), ref, today, self.settings.current_courses, needs_forum=needs_forum
+        course = resolve_course(
+            await self.courses(), ref, today, self.settings.current_courses, needs_forum=forum
         )
+        if forum and not course.has_discussion:
+            raise ToolError(f"{course.label} has no discussion forum on Ed.")
+        return course
 
 
 @contextmanager
@@ -184,8 +182,6 @@ def tool_errors() -> Iterator[None]:
     """
     try:
         yield
-    except ToolError:
-        raise
     except (ConfigError, EdAPIError, CourseResolutionError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
 
@@ -209,8 +205,6 @@ def build_server(state: EdState | None = None) -> MCPServer:
         instructions=SERVER_INSTRUCTIONS,
         lifespan=lifespan,
     )
-
-    # ------------------------------------------------------------------ tools
 
     @mcp.tool(annotations=READ_ONLY, structured_output=False)
     async def list_courses(
@@ -266,10 +260,7 @@ def build_server(state: EdState | None = None) -> MCPServer:
             ThreadType | None,
             Field(description="Only announcements, questions, or posts."),
         ] = None,
-        since: Annotated[
-            str | None,
-            Field(description="Only threads posted on or after this: '2026-11-01', '7d', '48h', '2w'."),
-        ] = None,
+        since: Annotated[str | None, Field(description=SINCE_HELP)] = None,
         pinned_only: bool = False,
         limit: Annotated[int, Field(ge=1, le=50, description="Max threads to return.")] = 20,
         offset: Annotated[int, Field(ge=0, description="Skip this many matching threads (pagination).")] = 0,
@@ -284,34 +275,27 @@ def build_server(state: EdState | None = None) -> MCPServer:
         Use get_thread with the #number to read a thread in full.
         """
         with tool_errors():
-            c = await state.resolve(course, needs_forum=True)
-            _require_forum(c)
+            c = await state.resolve(course, forum=True)
             ed_category = _match_category(c, category)
             tz = await state.tz()
             since_dt = fmt.parse_since(since, tz, await state.now()) if since else None
             ed_filter = None if filter == "all" else filter
             local_filtering = bool(thread_type or since_dt or pinned_only)
 
-            def keep(t: dict[str, Any]) -> bool:
-                if thread_type and t.get("type") != thread_type:
-                    return False
-                if pinned_only and not t.get("is_pinned"):
-                    return False
-                if since_dt:
-                    created = fmt.parse_ed_datetime(t.get("created_at"))
-                    if created is None or created < since_dt:
-                        return False
-                return True
+            def keep(t: dict[str, Any], _users: dict[int, dict[str, Any]]) -> bool:
+                return (not thread_type or t.get("type") == thread_type) and (
+                    not pinned_only or bool(t.get("is_pinned"))
+                )
 
             if local_filtering:
                 threads, users, exhausted = await _scan_threads(
                     state.client(),
                     c.id,
-                    ed_filter,
-                    ed_category,
                     keep,
-                    since_dt,
+                    since=since_dt,
                     want=offset + limit,
+                    ed_filter=ed_filter,
+                    ed_category=ed_category,
                 )
                 page = threads[offset : offset + limit]
                 more = len(threads) > offset + limit or not exhausted
@@ -371,7 +355,7 @@ def build_server(state: EdState | None = None) -> MCPServer:
                     )
                 if not course:
                     raise ToolError("Pass `course` along with a thread #number.")
-                c = await state.resolve(course, needs_forum=True)
+                c = await state.resolve(course, forum=True)
                 payload = await client.get_course_thread(c.id, int(number))
             return fmt.format_thread_full(
                 payload.get("thread") or {},
@@ -394,8 +378,7 @@ def build_server(state: EdState | None = None) -> MCPServer:
         'late policy'. Returns thread lines; use get_thread to read one.
         """
         with tool_errors():
-            c = await state.resolve(course, needs_forum=True)
-            _require_forum(c)
+            c = await state.resolve(course, forum=True)
             tz = await state.tz()
             payload = await state.client().search_threads(c.id, query, limit=limit, offset=offset)
             threads = payload.get("threads") or []
@@ -414,7 +397,7 @@ def build_server(state: EdState | None = None) -> MCPServer:
 
     @mcp.tool(annotations=READ_ONLY, structured_output=False)
     async def get_announcements(
-        since: SinceArg = "7d",
+        since: Annotated[str, Field(description=SINCE_HELP)] = "7d",
         course: Annotated[
             str | None,
             Field(description="One course (ID, code, or name). Omit to cover every current course."),
@@ -440,11 +423,15 @@ def build_server(state: EdState | None = None) -> MCPServer:
             now = await state.now()
             since_dt = fmt.parse_since(since, tz, now)
             if course:
-                targets = [await state.resolve(course, needs_forum=True)]
+                targets = [await state.resolve(course, forum=True)]
             else:
-                targets = filter_courses(
-                    await state.courses(), "current", now.date(), state.settings.current_courses
-                )
+                targets = [
+                    c
+                    for c in filter_courses(
+                        await state.courses(), "current", now.date(), state.settings.current_courses
+                    )
+                    if c.has_discussion
+                ]
                 if not targets:
                     raise ToolError(
                         "No current courses found. Call list_courses(scope='active') and pass `course`."
@@ -453,28 +440,13 @@ def build_server(state: EdState | None = None) -> MCPServer:
                 f"Announcements{' and staff posts' if include_staff_posts else ''} "
                 f"since {fmt.format_datetime(since_dt, tz)}"
             ]
+
+            def keep(t: dict[str, Any], users: dict[int, dict[str, Any]]) -> bool:
+                return t.get("type") == "announcement" or (include_staff_posts and fmt.is_staff(t, users))
+
             for c in targets:
-                if not c.has_discussion:
-                    continue
-                users: dict[int, dict[str, Any]] = {}  # filled by _scan_threads before keep() runs
-
-                def keep(t: dict[str, Any], users_ref: dict[int, dict[str, Any]] = users) -> bool:
-                    created = fmt.parse_ed_datetime(t.get("created_at"))
-                    if created is None or created < since_dt:
-                        return False
-                    if t.get("type") == "announcement":
-                        return True
-                    return include_staff_posts and fmt.is_staff(t, users_ref)
-
-                threads, _, _ = await _scan_threads(
-                    state.client(),
-                    c.id,
-                    None,
-                    None,
-                    keep,
-                    since_dt,
-                    want=max_per_course,
-                    users_out=users,
+                threads, users, _ = await _scan_threads(
+                    state.client(), c.id, keep, since=since_dt, want=max_per_course
                 )
                 threads.sort(key=lambda t: t.get("created_at") or "", reverse=True)
                 sections.append(f"\n# {c.label} (course_id {c.id}): {len(threads)} found")
@@ -517,8 +489,6 @@ def build_server(state: EdState | None = None) -> MCPServer:
             ]
             return f"{c.label}: {len(lines)} lessons\n\n" + "\n".join(lines)
 
-    # ------------------------------------------------------- resource + prompt
-
     @mcp.resource(
         "ed://courses/{course_id}/threads/{number}",
         name="ed_thread",
@@ -556,59 +526,50 @@ def build_server(state: EdState | None = None) -> MCPServer:
     return mcp
 
 
-# ---------------------------------------------------------------- helpers
-
-
 async def _scan_threads(
     client: EdClient,
     course_id: int,
-    ed_filter: str | None,
-    ed_category: str | None,
-    keep: Callable[[dict[str, Any]], bool],
-    since_dt: datetime | None,
+    keep: Callable[[dict[str, Any], dict[int, dict[str, Any]]], bool],
     *,
+    since: datetime | None,
     want: int,
-    users_out: dict[int, dict[str, Any]] | None = None,
+    ed_filter: str | None = None,
+    ed_category: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]], bool]:
-    """Page through a course's feed (newest first), keeping threads that pass `keep`.
+    """Page through a course's feed, keeping threads that pass `keep(thread, users)`.
 
-    Ed lists pinned threads first, then everything else newest first. So once an
-    unpinned thread is older than `since`, no later thread can match and we stop.
-    Returns (kept threads, users by id, exhausted) where exhausted=False means we
-    stopped at MAX_SCAN before reaching the end.
+    Threads posted before `since` are dropped. Ed lists pinned threads first, then
+    the rest newest first, so the first old unpinned thread ends the scan. Returns
+    (kept threads, users by id, exhausted). exhausted=False means the scan stopped
+    early (at `want` matches or MAX_SCAN threads), so more threads may match.
     """
-    users = users_out if users_out is not None else {}
+    users: dict[int, dict[str, Any]] = {}
     kept: list[dict[str, Any]] = []
-    offset = 0
-    while offset < MAX_SCAN:
+    for offset in range(0, MAX_SCAN, MAX_PAGE_SIZE):
         payload = await client.list_threads(
             course_id, limit=MAX_PAGE_SIZE, offset=offset, filter=ed_filter, category=ed_category
         )
         batch = payload.get("threads") or []
         users.update(fmt.users_by_id(payload))
         for t in batch:
-            if since_dt and not t.get("is_pinned"):
+            if since:
                 created = fmt.parse_ed_datetime(t.get("created_at"))
-                if created is not None and created < since_dt:
-                    return kept, users, True
-            if keep(t):
+                if created is None or created < since:
+                    if created is not None and not t.get("is_pinned"):
+                        return kept, users, True
+                    continue
+            if keep(t, users):
                 kept.append(t)
         if len(batch) < MAX_PAGE_SIZE:
             return kept, users, True
-        if not since_dt and len(kept) > want:
+        if not since and len(kept) > want:
             return kept, users, False
-        offset += MAX_PAGE_SIZE
     return kept, users, False
 
 
 def _log_level() -> Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]:
     level = os.environ.get("ED_LOG_LEVEL", "WARNING").upper()
     return level if level in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL") else "WARNING"  # type: ignore[return-value]
-
-
-def _require_forum(course: Course) -> None:
-    if not course.has_discussion:
-        raise ToolError(f"{course.label} has no discussion forum on Ed.")
 
 
 def _match_category(course: Course, category: str | None) -> str | None:
@@ -642,9 +603,6 @@ def _describe_filters(
     return f" [{', '.join(parts)}]" if parts else ""
 
 
-# -------------------------------------------------------------- entry point
-
-
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="edstem-mcp",
@@ -656,7 +614,7 @@ def main(argv: list[str] | None = None) -> None:
     setup = sub.add_parser("setup", help="Check your Ed token and print config for your AI client.")
     setup.add_argument(
         "--client",
-        choices=["claude-code", "codex", "opencode", "copilot-cli", "vscode", "generic"],
+        choices=list(CLIENTS),
         help="Which AI client to configure (asked interactively if omitted).",
     )
     args = parser.parse_args(argv)
@@ -668,8 +626,6 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     if args.command == "setup":
-        from edstem_mcp.setup_cli import run_setup
-
         raise SystemExit(run_setup(args.client))
 
     build_server().run(transport="stdio")

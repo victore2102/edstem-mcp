@@ -131,6 +131,13 @@ async def test_list_threads_rejects_forumless_course(settings):
     assert is_error and "no discussion forum" in text
 
 
+@respx.mock
+async def test_announcements_for_forumless_course_is_an_error(settings):
+    mock_user()
+    is_error, text = await call(make_server(settings), "get_announcements", {"course": "301"})
+    assert is_error and "no discussion forum" in text
+
+
 async def test_schema_validation_rejects_bad_args(settings):
     is_error, text = await call(make_server(settings), "list_threads", {"course": "101", "limit": 999})
     assert is_error
