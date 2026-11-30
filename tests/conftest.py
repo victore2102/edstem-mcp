@@ -10,7 +10,10 @@ from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import keyring
 import pytest
+from keyring.backend import KeyringBackend
+from keyring.errors import PasswordDeleteError
 
 from edstem_mcp.config import Settings
 
@@ -26,6 +29,35 @@ STUDENT_ID = 2
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+class MemoryKeyring(KeyringBackend):
+    """In-memory credential store, so tests never touch the real Keychain/Credential Manager."""
+
+    priority = 1  # type: ignore[assignment]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.store: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service: str, username: str) -> str | None:
+        return self.store.get((service, username))
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        self.store[(service, username)] = password
+
+    def delete_password(self, service: str, username: str) -> None:
+        if self.store.pop((service, username), None) is None:
+            raise PasswordDeleteError("not found")
+
+
+@pytest.fixture(autouse=True)
+def memory_keyring() -> Any:
+    previous = keyring.get_keyring()
+    backend = MemoryKeyring()
+    keyring.set_keyring(backend)
+    yield backend
+    keyring.set_keyring(previous)
 
 
 @pytest.fixture
@@ -104,6 +136,7 @@ def thread(
     category: str = "General",
     user_id: int = STUDENT_ID,
     created_at: str = "2026-11-18T10:00:00.000000+11:00",
+    updated_at: str | None = None,
     pinned: bool = False,
     seen: bool = True,
     content: str | None = None,
@@ -133,7 +166,7 @@ def thread(
         "accepted_id": None,
         "reply_count": reply_count,
         "created_at": created_at,
-        "updated_at": created_at,
+        "updated_at": updated_at or created_at,
         "answers": answers or [],
         "comments": comments or [],
     }
@@ -146,6 +179,7 @@ def reply(
     user_id: int = STUDENT_ID,
     text: str = "a reply",
     endorsed: bool = False,
+    created_at: str = "2026-11-18T12:00:00.000000+11:00",
     children: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
@@ -158,6 +192,6 @@ def reply(
         "is_endorsed": endorsed,
         "is_anonymous": False,
         "created_by_bot_id": None,
-        "created_at": "2026-11-18T12:00:00.000000+11:00",
+        "created_at": created_at,
         "comments": children or [],
     }

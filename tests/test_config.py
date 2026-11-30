@@ -4,8 +4,29 @@ from edstem_mcp.config import ConfigError, load_settings
 
 
 def test_missing_token_explains_how_to_fix():
-    with pytest.raises(ConfigError, match="edstem.org/us/settings/api-tokens"):
+    with pytest.raises(ConfigError, match="edstem.org/us/settings/api-tokens") as exc:
         load_settings({})
+    assert "edstem-mcp token set" in str(exc.value)
+
+
+def test_env_token_wins_over_credential_store():
+    s = load_settings({"ED_API_TOKEN": "from-env"}, token_lookup=lambda: "from-store")
+    assert (s.token, s.token_source) == ("from-env", "env")
+
+
+def test_credential_store_used_when_env_missing():
+    s = load_settings({}, token_lookup=lambda: "from-store")
+    assert (s.token, s.token_source) == ("from-store", "credential store")
+
+
+def test_credential_store_used_when_env_is_unexpanded_reference():
+    s = load_settings({"ED_API_TOKEN": "${ED_API_TOKEN}"}, token_lookup=lambda: "from-store")
+    assert s.token == "from-store"
+
+
+def test_default_lookup_reads_the_credential_store(memory_keyring):
+    memory_keyring.set_password("edstem-mcp", "api-token", "stored")
+    assert load_settings({}).token == "stored"
 
 
 def test_defaults_to_us_region():

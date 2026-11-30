@@ -1,12 +1,14 @@
 """Runtime configuration, read from environment variables.
 
-The server's only contract with whoever launches it (Claude Code, Codex, opencode,
-Copilot, or `uv run --env-file .env` in development) is the process environment.
-This module never reads or writes config files itself. That keeps behavior
-independent of the directory the client launches the server from.
+The server's contract with whoever launches it (Claude Code, Codex, opencode,
+Copilot, or `uv run --env-file .env` in development) is the process environment,
+plus one fallback: when ED_API_TOKEN isn't set, the token is read from the OS
+credential store (see token_store.py, `edstem-mcp token set`). This module never
+reads or writes config files.
 
 Environment variables:
-    ED_API_TOKEN      Required. Personal API token from Ed's settings page.
+    ED_API_TOKEN      Personal API token from Ed's settings page. Required unless
+                      the token was saved with `edstem-mcp token set`.
     ED_REGION         Optional. "us" (default), "au", or another Ed region prefix.
     ED_API_BASE_URL   Optional. Full API base URL; overrides ED_REGION (used in tests).
     ED_CURRENT_COURSES Optional. Comma-separated course IDs or codes that should
@@ -19,8 +21,12 @@ Environment variables:
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from edstem_mcp import token_store
 
 TOKEN_SETTINGS_URL = "https://edstem.org/{region}/settings/api-tokens"
 
@@ -36,6 +42,7 @@ class Settings:
     api_base_url: str = "https://us.edstem.org/api"
     current_courses: tuple[str, ...] = ()
     timezone: ZoneInfo | None = None
+    token_source: Literal["env", "credential store"] = "env"
 
     @property
     def web_base_url(self) -> str:
@@ -58,21 +65,34 @@ def _optional(env: dict[str, str], key: str) -> str:
     return "" if is_placeholder(value) else value
 
 
-def load_settings(env: dict[str, str] | None = None) -> Settings:
-    """Build Settings from the environment, failing with an actionable message."""
+def load_settings(
+    env: dict[str, str] | None = None,
+    token_lookup: Callable[[], str | None] = token_store.get_token,
+) -> Settings:
+    """Build Settings from the environment, failing with an actionable message.
+
+    Token order: ED_API_TOKEN, then the OS credential store. An unexpanded
+    reference like "${ED_API_TOKEN}" counts as unset, so the store is tried next.
+    """
     env = dict(os.environ) if env is None else env
 
     region = _optional(env, "ED_REGION").lower() or "us"
 
     token = env.get("ED_API_TOKEN", "").strip()
+    source: Literal["env", "credential store"] = "env"
+    if not token or is_placeholder(token):
+        stored = token_lookup()
+        if stored:
+            token, source = stored, "credential store"
     if not token:
         raise ConfigError(
-            "ED_API_TOKEN is not set. Create a personal API token at "
-            f"{TOKEN_SETTINGS_URL.format(region=region)}, then add it to the `env` "
-            "section of this MCP server's config in your AI client (or run "
-            "`edstem-mcp setup`). If your config references an environment variable "
-            "(env_vars, ${ED_API_TOKEN}, {env:ED_API_TOKEN}), set ED_API_TOKEN in the "
-            "environment your AI client is started from, then restart the client."
+            "No Ed API token found. Create a personal API token at "
+            f"{TOKEN_SETTINGS_URL.format(region=region)}, then save it with "
+            "`edstem-mcp token set` (stored in your system's credential store), or put it "
+            "in ED_API_TOKEN in the `env` section of this server's config in your AI "
+            "client. If your config references an environment variable (env_vars, "
+            "${ED_API_TOKEN}, {env:ED_API_TOKEN}), set ED_API_TOKEN in the environment "
+            "your AI client is started from, then restart the client."
         )
     if is_placeholder(token):
         # A client that doesn't expand variables passes the reference through as text.
@@ -80,7 +100,8 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
             f"ED_API_TOKEN arrived as the literal text {token!r}, so your AI client did not "
             "substitute the variable. Either ED_API_TOKEN is not set in the environment the "
             "client was started from, or this client doesn't support variable references. "
-            "Set the variable and restart the client, or put the token value in the config."
+            "Set the variable and restart the client, or save the token with "
+            "`edstem-mcp token set`."
         )
 
     api_base_url = _optional(env, "ED_API_BASE_URL").rstrip("/") or f"https://{region}.edstem.org/api"
@@ -105,4 +126,5 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         api_base_url=api_base_url,
         current_courses=current_courses,
         timezone=timezone,
+        token_source=source,
     )
