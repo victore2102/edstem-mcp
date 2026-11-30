@@ -43,7 +43,7 @@ class Settings:
         return f"https://edstem.org/{self.region}"
 
 
-def _is_placeholder(value: str) -> bool:
+def is_placeholder(value: str) -> bool:
     """True for a variable reference a client passed through without substituting it."""
     return value.startswith(("$", "{env:", "%"))
 
@@ -55,7 +55,7 @@ def _optional(env: dict[str, str], key: str) -> str:
     literal text "${user_config.ed_timezone}".
     """
     value = env.get(key, "").strip()
-    return "" if _is_placeholder(value) else value
+    return "" if is_placeholder(value) else value
 
 
 def load_settings(env: dict[str, str] | None = None) -> Settings:
@@ -74,7 +74,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
             "(env_vars, ${ED_API_TOKEN}, {env:ED_API_TOKEN}), set ED_API_TOKEN in the "
             "environment your AI client is started from, then restart the client."
         )
-    if _is_placeholder(token):
+    if is_placeholder(token):
         # A client that doesn't expand variables passes the reference through as text.
         raise ConfigError(
             f"ED_API_TOKEN arrived as the literal text {token!r}, so your AI client did not "

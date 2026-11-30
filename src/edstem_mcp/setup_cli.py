@@ -20,14 +20,13 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tomllib
-from datetime import datetime
+from datetime import date
 from pathlib import Path
 
 import anyio
 
-from edstem_mcp.config import TOKEN_SETTINGS_URL, ConfigError, load_settings
+from edstem_mcp.config import TOKEN_SETTINGS_URL, ConfigError, Settings, is_placeholder, load_settings
 from edstem_mcp.courses import filter_courses, parse_courses
 from edstem_mcp.ed_client import EdAPIError, EdClient
 
@@ -80,7 +79,7 @@ def run_setup(client: str | None = None) -> int:
         return 1
 
     courses = parse_courses(user)
-    current = filter_courses(courses, "current", datetime.now().date(), settings.current_courses)
+    current = filter_courses(courses, "current", date.today(), settings.current_courses)
     _say(f"Token works. {len(courses)} enrolled courses, {len(current)} current:")
     for c in current:
         _say(f"  - {c.label} ({c.session} {c.year})")
@@ -112,7 +111,7 @@ def run_setup(client: str | None = None) -> int:
     return 0
 
 
-async def _fetch_user(settings) -> dict:
+async def _fetch_user(settings: Settings) -> dict:
     async with EdClient(settings) as ed:
         return await ed.get_user()
 
@@ -170,21 +169,19 @@ def _choose_client() -> str:
             return keys[int(choice) - 1]
 
 
+# Each client's `mcp add` command up to (not including) the --env flags.
+# The server name goes right after `add`: Claude Code's `--env` is variadic
+# (`-e KEY=V KEY2=V2 ...`), so a name placed after it would be read as another env value.
+CLI_ADD_COMMANDS = {
+    "claude-code": ["claude", "mcp", "add", SERVER_NAME, "--scope", "user", "--transport", "stdio"],
+    "codex": ["codex", "mcp", "add", SERVER_NAME],
+    "copilot-cli": ["copilot", "mcp", "add", SERVER_NAME],
+}
+
+
 def _cli_command(client: str, launch: list[str], server_env: dict[str, str]) -> list[str]:
-    # The server name goes right after `add`. Claude Code's `--env` is variadic
-    # (`-e KEY=V KEY2=V2 ...`), so a name placed after it would be read as another
-    # env value. The `--` then ends option parsing before the server command.
     env_flags = [part for k, v in server_env.items() for part in ("--env", f"{k}={v}")]
-    if client == "claude-code":
-        return [
-            "claude", "mcp", "add", SERVER_NAME,
-            "--scope", "user", "--transport", "stdio", *env_flags, "--", *launch,
-        ]  # fmt: skip
-    if client == "codex":
-        return ["codex", "mcp", "add", SERVER_NAME, *env_flags, "--", *launch]
-    if client == "copilot-cli":
-        return ["copilot", "mcp", "add", SERVER_NAME, *env_flags, "--", *launch]
-    raise ValueError(client)
+    return [*CLI_ADD_COMMANDS[client], *env_flags, "--", *launch]
 
 
 def _install_with_cli(client: str, launch: list[str], server_env: dict[str, str]) -> int:
@@ -196,7 +193,7 @@ def _install_with_cli(client: str, launch: list[str], server_env: dict[str, str]
         _say(f"`{cmd[0]}` was not found on PATH. Run the command above yourself once it's installed.")
         return 0
     if not _confirm("Run it now?", default=True):
-        if _is_reference(server_env["ED_API_TOKEN"]):
+        if is_placeholder(server_env["ED_API_TOKEN"]):
             _say("Not run. You can copy and run the command above as is.")
         else:
             _say("Not run. You can copy the command above (replace the masked token).")
@@ -205,7 +202,7 @@ def _install_with_cli(client: str, launch: list[str], server_env: dict[str, str]
     if result.returncode != 0:
         _say(f"`{cmd[0]}` exited with code {result.returncode}.")
         return result.returncode
-    _finish(CLIENTS[client], CLI_CONFIG_FILES[client], _is_reference(server_env["ED_API_TOKEN"]))
+    _finish(CLIENTS[client], CLI_CONFIG_FILES[client], is_placeholder(server_env["ED_API_TOKEN"]))
     return 0
 
 
@@ -335,7 +332,7 @@ def _merge_json_config(
     node[SERVER_NAME] = entry
     _write_private(path, json.dumps(data, indent=2) + "\n")
     _say(f"Wrote {path}.")
-    _finish(client_name, str(path), _is_reference(entry[env_key]["ED_API_TOKEN"]))
+    _finish(client_name, str(path), is_placeholder(entry[env_key]["ED_API_TOKEN"]))
     return 0
 
 
@@ -365,15 +362,11 @@ def _masked_entry(entry: dict, env_key: str = "env") -> dict:
     return {**entry, env_key: {k: _mask_value(k, v) for k, v in entry[env_key].items()}}
 
 
-def _is_reference(value: str) -> bool:
-    return value.startswith(("${", "{env:"))
-
-
 def _mask(part: str) -> str:
     """Make a command-line argument safe to display (and, for references, safe to copy)."""
     if part.startswith("ED_API_TOKEN="):
         value = part.split("=", 1)[1]
-        if _is_reference(value):
+        if is_placeholder(value):
             # Single quotes stop bash, zsh and PowerShell from expanding ${...} if the
             # user copies the command; the client must receive the literal text.
             return f"'{part}'"
@@ -382,7 +375,7 @@ def _mask(part: str) -> str:
 
 
 def _mask_value(key: str, value: str) -> str:
-    if key != "ED_API_TOKEN" or _is_reference(value):
+    if key != "ED_API_TOKEN" or is_placeholder(value):
         return value
     return "****" + value[-4:] if len(value) > 8 else "****"
 
@@ -411,5 +404,4 @@ def _confirm(question: str, default: bool) -> bool:
 
 
 def _say(text: str) -> None:
-    # setup is an interactive terminal command, not the MCP server, so stdout is fine here.
-    print(text, file=sys.stdout, flush=True)
+    print(text, flush=True)
