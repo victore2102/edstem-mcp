@@ -20,21 +20,27 @@ and [get your Ed API token](../README.md#2-get-your-ed-api-token).
 
 ## Where should the token live?
 
-You have two options. The README's
-[token section](../README.md#your-api-token-where-its-stored-and-how-its-used) covers
-the trade-offs.
+You have three options. The README's [token section](../README.md#your-api-token)
+covers the trade-offs.
 
-1. **In the client's user-level config (simplest).** Paste the token into the `env`
-   section. Use user scope, not a project file that might get committed.
+1. **In your OS credential store (recommended).** Run
+   `uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp token set` once.
+   Then leave `ED_API_TOKEN` out of the client config entirely. The server finds the token
+   in the macOS Keychain, Windows Credential Manager, or Linux Secret Service. No config
+   file ever holds it.
 2. **In your environment, with the config referring to it.** Set `ED_API_TOKEN` in your
    shell profile (or Windows environment variables), and let the client config reference
-   it. The token then never appears in any client config file. Each section below shows
-   that client's syntax. Claude Code, Codex and opencode document this. Copilot doesn't.
+   it. Each section below shows that client's syntax. Claude Code, Codex and opencode
+   document this. Copilot doesn't.
+3. **In the client's user-level config.** Paste the token into the `env` section. Use user
+   scope, not a project file that might get committed.
 
-The server itself never reads or writes files. It only reads `ED_API_TOKEN` from the
-environment its client gives it. If a client passes a reference through without
-substituting it, every tool reports that the token "arrived as the literal text"
-`${ED_API_TOKEN}`, so you'll know.
+With option 1, every example below works with the `env` / `--env` part removed.
+
+The server never writes files. It reads `ED_API_TOKEN` from its environment, and falls
+back to the credential store. If a client passes a reference through without
+substituting it and nothing is saved in the credential store, every tool reports that the
+token "arrived as the literal text" `${ED_API_TOKEN}`, so you'll know.
 
 ---
 
@@ -90,6 +96,23 @@ Docs: <https://code.claude.com/docs/en/mcp>
 ---
 
 ## OpenAI Codex (CLI, app, and IDE extension share one config)
+
+**Plugin (includes the digest skills; not yet confirmed for local servers):**
+
+```sh
+codex plugin marketplace add victore2102/edstem-mcp
+```
+
+Then open `/plugins` in Codex, install **edstem**, and save your token with
+`edstem-mcp token set` (option 1 above). The marketplace file is
+`.agents/plugins/marketplace.json`, and the plugin uses the root `plugin.json` and
+`mcp.json`. If the plugin doesn't load, use one of the configurations below.
+
+**CLI, token in the credential store (no token in config):**
+
+```sh
+codex mcp add edstem -- uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp
+```
 
 **CLI (stores the token value):**
 
@@ -157,7 +180,18 @@ Docs: <https://opencode.ai/docs/mcp-servers/>
 
 ## GitHub Copilot CLI
 
-**CLI:**
+**Plugin (includes the digest skills):**
+
+```sh
+copilot plugin install victore2102/edstem-mcp
+```
+
+Copilot installs straight from the repo, using the root `plugin.json`, `mcp.json`, and
+`skills/` (the Agent Plugins format). It can't ask for a token during install, so save it
+once with `edstem-mcp token set` (option 1 above). `copilot plugin list` shows installed
+plugins.
+
+**CLI, plain MCP server:**
 
 ```sh
 copilot mcp add edstem --env ED_API_TOKEN=YOUR_TOKEN \
@@ -247,7 +281,9 @@ Most clients accept this shape somewhere in their settings:
 
 | Symptom | Fix |
 |---|---|
-| Tool error "ED_API_TOKEN is not set" | The token isn't reaching the server. Check the `env` section, and if you reference a shell variable, restart the client from a shell where that variable is exported. |
+| Tool error "No Ed API token found" | Neither the client config nor the credential store has a token. Run `edstem-mcp token set`, or check the `env` section. If you reference a shell variable, restart the client from a shell where it's exported. `edstem-mcp token status` shows what the server can see. |
+| macOS asks whether `python` may access the keychain item `edstem-mcp` | Expected the first time; choose **Always Allow**. |
+| `token set` says no credential store is available (Linux servers, WSL) | Use the `ED_API_TOKEN` environment variable instead. |
 | "Ed rejected the API token (401)" | The token is wrong or was revoked. Create a new one. |
 | Token "arrived as the literal text `${ED_API_TOKEN}`" | The client didn't substitute the variable. Either it isn't set where the client was started (on macOS, start the client from a terminal), or the client doesn't support references. Store the value instead. |
 | Server won't start / `uvx: command not found` | Install uv, then restart the client so it picks up the new PATH. |
