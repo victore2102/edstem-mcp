@@ -6,11 +6,13 @@ the server to their AI client: by running the client's own `mcp add` command
 (Claude Code, Codex, Copilot CLI), by merging its JSON config (opencode, Copilot
 in VS Code), or by printing a config block (anything else).
 
-Where the token ends up: if ED_API_TOKEN is already set in the user's environment
-and the client can read variables (Claude Code, Codex, opencode), the config only
-*references* the variable and the token value is never written to a file. Otherwise
-the value goes into the client's own user-level MCP config. The helper never stores
-the token anywhere else, and it asks before changing anything.
+Where the token ends up is the user's choice (`_choose_token_storage`):
+- the OS credential store (default): no token in any config file;
+- a reference to ED_API_TOKEN in the environment (Claude Code, Codex, opencode);
+- the value itself, in the client's user-level MCP config.
+It asks before changing anything.
+
+Also home to `edstem-mcp token set|status|delete` (`run_token`).
 """
 
 from __future__ import annotations
@@ -23,12 +25,14 @@ import subprocess
 import tomllib
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
 import anyio
 
 from edstem_mcp.config import TOKEN_SETTINGS_URL, ConfigError, Settings, is_placeholder, load_settings
 from edstem_mcp.courses import filter_courses, parse_courses
 from edstem_mcp.ed_client import EdAPIError, EdClient
+from edstem_mcp.token_store import TokenStoreError, backend_name, delete_token, get_token, set_token
 
 DEFAULT_SOURCE = "git+https://github.com/victore2102/edstem-mcp"
 SERVER_NAME = "edstem"
@@ -58,38 +62,30 @@ TOKEN_REFERENCES = {
     "opencode": "{env:ED_API_TOKEN}",
 }
 
+Storage = Literal["credential-store", "reference", "value"]
+
 
 def run_setup(client: str | None = None) -> int:
     _say("edstem-mcp setup\n")
     region = (os.environ.get("ED_REGION") or "us").strip().lower()
     token, from_env = _get_token(region)
-
-    env = {"ED_API_TOKEN": token, "ED_REGION": region}
-    try:
-        settings = load_settings(env)
-    except ConfigError as exc:
-        _say(f"Error: {exc}")
+    if _check_token(token, region) is None:
         return 1
-
-    _say("Checking the token with Ed...")
-    try:
-        user = anyio.run(_fetch_user, settings)
-    except EdAPIError as exc:
-        _say(f"Error: {exc}")
-        return 1
-
-    courses = parse_courses(user)
-    current = filter_courses(courses, "current", date.today(), settings.current_courses)
-    _say(f"Token works. {len(courses)} enrolled courses, {len(current)} current:")
-    for c in current:
-        _say(f"  - {c.label} ({c.session} {c.year})")
-    _say("")
 
     client = client or _choose_client()
     source = os.environ.get("EDSTEM_MCP_SOURCE", DEFAULT_SOURCE)
     launch = ["uvx", "--from", source, "edstem-mcp"]
-    reference = _choose_reference(client, from_env)
-    server_env = {"ED_API_TOKEN": TOKEN_REFERENCES[client] if reference else token}
+    storage = _choose_token_storage(client, from_env)
+    if storage == "credential-store":
+        try:
+            set_token(token)
+            _say(f"Saved the token in your system's credential store ({backend_name()}).\n")
+        except TokenStoreError as exc:
+            _say(f"{exc}\nWriting the token into the client config instead.\n")
+            storage = "value"
+    server_env: dict[str, str] = {}
+    if storage != "credential-store":
+        server_env["ED_API_TOKEN"] = TOKEN_REFERENCES[client] if storage == "reference" else token
     if region != "us":
         server_env["ED_REGION"] = region
 
@@ -99,7 +95,7 @@ def run_setup(client: str | None = None) -> int:
             "install uv first: https://docs.astral.sh/uv/getting-started/installation/\n"
         )
 
-    if client == "codex" and reference:
+    if client == "codex" and storage == "reference":
         return _install_codex_toml(launch, region)
     if client in ("claude-code", "codex", "copilot-cli"):
         return _install_with_cli(client, launch, server_env)
@@ -116,11 +112,38 @@ async def _fetch_user(settings: Settings) -> dict:
         return await ed.get_user()
 
 
+def _check_token(token: str, region: str) -> dict | None:
+    """Validate a token against Ed and show the user's current courses. None on failure."""
+    try:
+        settings = load_settings({"ED_API_TOKEN": token, "ED_REGION": region}, token_lookup=lambda: None)
+    except ConfigError as exc:
+        _say(f"Error: {exc}")
+        return None
+    _say("Checking the token with Ed...")
+    try:
+        user = anyio.run(_fetch_user, settings)
+    except EdAPIError as exc:
+        _say(f"Error: {exc}")
+        return None
+    courses = parse_courses(user)
+    current = filter_courses(courses, "current", date.today(), settings.current_courses)
+    _say(f"Token works. {len(courses)} enrolled courses, {len(current)} current:")
+    for c in current:
+        _say(f"  - {c.label} ({c.session} {c.year})")
+    _say("")
+    return user
+
+
 def _get_token(region: str) -> tuple[str, bool]:
     """Return (token, came_from_environment)."""
     existing = os.environ.get("ED_API_TOKEN", "").strip()
-    if existing and _confirm("Use the ED_API_TOKEN already set in this shell?", default=True):
+    use_existing = existing and not is_placeholder(existing)
+    if use_existing and _confirm("Use the ED_API_TOKEN already set in this shell?", default=True):
         return existing, True
+    return _prompt_token(region), False
+
+
+def _prompt_token(region: str) -> str:
     _say(
         "Create a personal API token on Ed:\n"
         f"  {TOKEN_SETTINGS_URL.format(region=region)}\n"
@@ -129,33 +152,36 @@ def _get_token(region: str) -> tuple[str, bool]:
     while True:
         token = getpass.getpass("Ed API token: ").strip()
         if token:
-            return token, False
+            return token
         _say("No token entered.")
 
 
-def _choose_reference(client: str, from_env: bool) -> bool:
-    """Decide whether the client config references $ED_API_TOKEN or stores the value."""
-    if client not in TOKEN_REFERENCES:
-        if from_env and client != "generic":
-            _say(
-                f"Note: {CLIENTS[client]} doesn't document a way to read environment variables "
-                "in its MCP config, so the token value will be written to its config file.\n"
-            )
-        return False
-    if not from_env:
-        _say(
-            "Tip: to keep the token out of client config files, set ED_API_TOKEN in your shell "
-            "profile (or Windows environment variables) and rerun setup. See the README section "
-            '"Your API token".\n'
+def _choose_token_storage(client: str, from_env: bool) -> Storage:
+    """Ask where the token should live. The credential store is the default."""
+    options: list[tuple[Storage, str]] = [
+        (
+            "credential-store",
+            f"Your system's credential store ({backend_name()}). Recommended: no token in any "
+            "config file; change it later with `edstem-mcp token set`.",
         )
-        return False
-    _say(
-        "The client config can either store your token, or point at the ED_API_TOKEN variable\n"
-        "in your environment so the token value never goes into the file. Pointing only works\n"
-        "if the client is started from an environment where ED_API_TOKEN is set (for example,\n"
-        "a terminal that loads your shell profile)."
-    )
-    return _confirm("Point at ED_API_TOKEN instead of storing the token?", default=True)
+    ]
+    if from_env and client in TOKEN_REFERENCES:
+        options.append(
+            (
+                "reference",
+                "Point the config at the ED_API_TOKEN variable in your environment. Works only "
+                "if the client is started where ED_API_TOKEN is set.",
+            )
+        )
+    options.append(("value", f"Write the token into {CLIENTS[client]}'s config file (plain text)."))
+    _say("Where should your token be kept?")
+    for i, (_, text) in enumerate(options, 1):
+        _say(f"  {i}. {text}")
+    while True:
+        choice = input(f"Choose 1-{len(options)} [1]: ").strip() or "1"
+        if choice.isdigit() and 1 <= int(choice) <= len(options):
+            _say("")
+            return options[int(choice) - 1][0]
 
 
 def _choose_client() -> str:
@@ -193,7 +219,7 @@ def _install_with_cli(client: str, launch: list[str], server_env: dict[str, str]
         _say(f"`{cmd[0]}` was not found on PATH. Run the command above yourself once it's installed.")
         return 0
     if not _confirm("Run it now?", default=True):
-        if is_placeholder(server_env["ED_API_TOKEN"]):
+        if _storage(server_env) != "value":
             _say("Not run. You can copy and run the command above as is.")
         else:
             _say("Not run. You can copy the command above (replace the masked token).")
@@ -202,7 +228,7 @@ def _install_with_cli(client: str, launch: list[str], server_env: dict[str, str]
     if result.returncode != 0:
         _say(f"`{cmd[0]}` exited with code {result.returncode}.")
         return result.returncode
-    _finish(CLIENTS[client], CLI_CONFIG_FILES[client], is_placeholder(server_env["ED_API_TOKEN"]))
+    _finish(CLIENTS[client], CLI_CONFIG_FILES[client], _storage(server_env))
     return 0
 
 
@@ -235,7 +261,7 @@ def _install_codex_toml(launch: list[str], region: str) -> int:
     separator = "" if not existing.strip() else ("\n" if existing.endswith("\n") else "\n\n")
     _write_private(path, existing + separator + block)
     _say(f"Wrote {path}.")
-    _finish(CLIENTS["codex"], str(path), reference=True)
+    _finish(CLIENTS["codex"], str(path), "reference")
     return 0
 
 
@@ -332,7 +358,7 @@ def _merge_json_config(
     node[SERVER_NAME] = entry
     _write_private(path, json.dumps(data, indent=2) + "\n")
     _say(f"Wrote {path}.")
-    _finish(client_name, str(path), is_placeholder(entry[env_key]["ED_API_TOKEN"]))
+    _finish(client_name, str(path), _storage(entry[env_key]))
     return 0
 
 
@@ -352,10 +378,11 @@ def _print_generic(launch: list[str], server_env: dict[str, str]) -> None:
     entry = {"command": launch[0], "args": launch[1:], "env": server_env}
     _say("Add this to your client's MCP config (most use an `mcpServers` object):\n")
     _say(json.dumps({"mcpServers": {SERVER_NAME: _masked_entry(entry)}}, indent=2))
-    _say(
-        "\nReplace the masked token with your real one. Keep it in user-level config, "
-        "never in a project file that gets committed."
-    )
+    if _storage(server_env) == "value":
+        _say(
+            "\nReplace the masked token with your real one. Keep it in user-level config, "
+            "never in a project file that gets committed."
+        )
 
 
 def _masked_entry(entry: dict, env_key: str = "env") -> dict:
@@ -380,8 +407,20 @@ def _mask_value(key: str, value: str) -> str:
     return "****" + value[-4:] if len(value) > 8 else "****"
 
 
-def _finish(client_name: str, config_file: str, reference: bool) -> None:
-    if reference:
+def _storage(env: dict[str, str]) -> Storage:
+    token = env.get("ED_API_TOKEN")
+    if token is None:
+        return "credential-store"
+    return "reference" if is_placeholder(token) else "value"
+
+
+def _finish(client_name: str, config_file: str, storage: Storage) -> None:
+    if storage == "credential-store":
+        where = (
+            f"{config_file} contains no token; the server reads it from your system's credential\n"
+            "store. Change or remove it any time with `edstem-mcp token set` / `token delete`."
+        )
+    elif storage == "reference":
         where = (
             f"{config_file} points at ED_API_TOKEN; the token value is not in it. Keep the\n"
             f"variable set, and start {client_name} from an environment where it is set."
@@ -393,6 +432,72 @@ def _finish(client_name: str, config_file: str, reference: bool) -> None:
         f'Done. Restart {client_name}, then try asking: "What are my current Ed courses?"\n'
         "If the token ever leaks, revoke it in Ed under Settings > API Tokens and rerun setup."
     )
+
+
+def run_token(action: Literal["set", "status", "delete"]) -> int:
+    """`edstem-mcp token set|status|delete`: manage the token in the OS credential store."""
+    region = (os.environ.get("ED_REGION") or "us").strip().lower()
+    try:
+        if action == "set":
+            return _token_set(region)
+        if action == "status":
+            return _token_status(region)
+        return _token_delete(region)
+    except TokenStoreError as exc:
+        _say(f"Error: {exc}")
+        return 1
+
+
+def _token_set(region: str) -> int:
+    token = _prompt_token(region)
+    if _check_token(token, region) is None:
+        return 1
+    set_token(token)
+    _say(
+        f"Saved in your system's credential store ({backend_name()}).\n"
+        "Your AI client picks it up on the next tool call (or restart the client).\n"
+        "If this replaced an old token, delete the old one on Ed: "
+        f"{TOKEN_SETTINGS_URL.format(region=region)}"
+    )
+    if _env_token():
+        _say("\nNote: ED_API_TOKEN is set in this shell. Wherever it is set, it wins over the stored token.")
+    return 0
+
+
+def _token_status(region: str) -> int:
+    env_token, stored = _env_token(), get_token()
+    _say(f"ED_API_TOKEN environment variable: {_shown(env_token, 'not set')}")
+    _say(f"Credential store ({backend_name()}): {_shown(stored, 'no token saved')}")
+    _say(
+        "(A Claude Code plugin install keeps its own copy in Claude Code's plugin settings; "
+        "it isn't shown here.)\n"
+    )
+    active = env_token or stored
+    if not active:
+        _say("No token found. Run `edstem-mcp token set`.")
+        return 1
+    _say(f"In use here: the {'environment variable' if env_token else 'credential store'} token.")
+    if env_token and stored:
+        _say("Both are set; the environment variable wins wherever it is set.")
+    return 0 if _check_token(active, region) is not None else 1
+
+
+def _token_delete(region: str) -> int:
+    if delete_token():
+        _say(f"Deleted the token from your system's credential store ({backend_name()}).")
+    else:
+        _say("No token was saved in your system's credential store.")
+    _say(f"To revoke the token itself, delete it on Ed: {TOKEN_SETTINGS_URL.format(region=region)}")
+    return 0
+
+
+def _shown(token: str | None, missing: str) -> str:
+    return _mask_value("ED_API_TOKEN", token) if token else missing
+
+
+def _env_token() -> str:
+    token = os.environ.get("ED_API_TOKEN", "").strip()
+    return "" if is_placeholder(token) else token
 
 
 def _confirm(question: str, default: bool) -> bool:
