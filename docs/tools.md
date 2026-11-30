@@ -58,6 +58,37 @@ older threads, use `get_thread` on the threads in question.
 
 ---
 
+## `get_recent_activity`
+
+New replies (answers, comments, and nested replies) posted since a date, **including on
+threads created before that date**. `get_announcements` only covers new threads, so use
+this to catch a staff correction under last week's post, or a newly accepted answer.
+
+| Argument | Type | Default | Notes |
+|---|---|---|---|
+| `since` | string | `"24h"` | See `since` formats above |
+| `course` | string \| null | null | Omit to cover every current course |
+| `replies` | `"all"` \| `"notable"` \| `"staff"` | `"all"` | `notable` = staff replies, endorsed replies, and accepted answers |
+| `max_threads` | int 1–50 | `20` | Threads per course to open and check |
+| `body_chars` | int 0–20000 | `1500` | Characters of each reply. `0` returns reply headers only. |
+
+How it works: Ed can't sort threads by latest reply, and a thread's `updated_at` also
+changes when nobody replied (for example, after views). The tool:
+
+1. Lists the newest 300 threads.
+2. Keeps those with replies and an `updated_at` inside the window.
+3. Opens the most recently updated ones, up to `max_threads`.
+4. Reports only replies whose own timestamp is inside the window.
+
+Threads with staff, endorsed, or accepted replies are listed first. The output says when
+it hit `max_threads`, or when older threads weren't scanned. Opening threads this way
+doesn't mark them as read on Ed.
+
+Size and speed, measured on two real courses: a 7-day window with `replies="notable"`
+and `max_threads=50` took about 7 seconds and returned about 20 KB of text.
+
+---
+
 ## `list_threads`
 
 A course's threads, newest first. Ed always lists pinned threads first.
