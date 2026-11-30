@@ -1,15 +1,15 @@
 # edstem-mcp
 
 A read-only [MCP](https://modelcontextprotocol.io) server for [Ed Discussion](https://edstem.org),
-with weekly and daily digest skills. It lets AI agents (Claude Code, GitHub Copilot,
-OpenAI Codex, opencode, and any other MCP client) read your Ed courses: announcements,
-threads, replies, search, and lessons.
+with weekly and daily digest skills, for **Claude Code**, **GitHub Copilot**, and **OpenAI Codex**.
+It lets your AI assistant read your Ed courses: announcements, threads, replies, search, and
+lessons.
 
 Ask things like:
 
 - "What are my current Ed courses?"
 - "What did staff announce in my classes this week?"
-- "Anything new on Ed today?" (daily digest skill)
+- "Anything new on Ed today?"
 - "Did anything change about the CS 7650 midterm? Check Ed."
 - "Read Ed thread #42 in CS7650 and summarize the staff answer."
 
@@ -23,119 +23,155 @@ comment, vote, or change anything, and reading a thread doesn't mark it as read.
 
 ## Quick start
 
-### 1. Install uv
+### Which install is for me?
 
-The server runs with [`uv`](https://docs.astral.sh/uv/). It installs the right Python
-version automatically, so you don't need Python set up yourself.
+| You use | Follow | Where your token is kept |
+|---|---|---|
+| Claude Code | [Claude Code](#claude-code) | Your OS credential store, managed by Claude Code |
+| GitHub Copilot (CLI or VS Code) | [GitHub Copilot](#github-copilot) | Your OS credential store, via `edstem-mcp token set` |
+| OpenAI Codex | [OpenAI Codex](#openai-codex) | Your OS credential store, via `edstem-mcp token set` |
 
-- **macOS / Linux:** `curl -LsSf https://astral.sh/uv/install.sh | sh`
-- **Windows (PowerShell):** `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
+These three plugin installs also add the two [digest skills](#skills). Other MCP clients
+can use the [setup helper](#other-ways-to-install), which installs the server without the
+skills.
 
-### 2. Get your Ed API token
+### Before you start (everyone)
 
-1. Sign in to Ed and open **Settings → API Tokens**
-   ([edstem.org/us/settings/api-tokens](https://edstem.org/us/settings/api-tokens);
-   use `/au/` instead of `/us/` for Australian accounts).
-2. Create a token and copy it.
+1. **Install uv.** It runs the server and installs the right Python version for you.
+   - macOS / Linux: `curl -LsSf https://astral.sh/uv/install.sh | sh`
+   - Windows (PowerShell): `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
 
-Treat the token like a password. It can do anything you can do on Ed. This server only
-reads, but anyone holding your token could also post as you. If it ever leaks, delete it
-on that same page and create a new one.
+   Then open a new terminal.
+2. **Create an Ed API token.** Sign in to Ed, open **Settings → API Tokens**
+   ([edstem.org/us/settings/api-tokens](https://edstem.org/us/settings/api-tokens); use `/au/`
+   for Australian accounts), create a token, and copy it.
 
-### 3. Install for your AI client
+   Treat it like a password: it can do anything you can do on Ed. If it leaks, delete it
+   on that page and create a new one.
 
-Pick **one** option per client. Nothing needs to be cloned. (Installing two options in
-the same client gives you duplicate tools.)
+### Claude Code
 
-#### Option A: Claude Code plugin
+1. Inside Claude Code (version 2.1.275 or later), run:
+   ```
+   /plugin install edstem --marketplace victore2102/edstem-mcp
+   ```
+   On older versions: `/plugin marketplace add victore2102/edstem-mcp`, then
+   `/plugin install edstem@edstem-mcp`.
+2. When Claude Code asks for the **Ed API token**, paste it (input is masked). Leave the
+   other options as they are unless you need them.
+3. **Check it works:** start a new session and ask *"What are my current Ed courses?"*
+   Run `/mcp` if you want to see the `edstem` server's status.
 
-Inside Claude Code (version 2.1.275 or later):
+The skills are `/edstem:ed-weekly-digest` and `/edstem:ed-daily-digest`.
 
-```
-/plugin install edstem --marketplace victore2102/edstem-mcp
-```
+### GitHub Copilot
 
-On older versions, run `/plugin marketplace add victore2102/edstem-mcp`, then
-`/plugin install edstem@edstem-mcp`.
+Copilot can't ask for a token during install, so you save it once in your OS credential
+store first.
 
-Claude Code asks for your token when the plugin is enabled (input is masked) and keeps it
-in your OS's secure credential store. The plugin includes both digest skills:
-`/edstem:ed-weekly-digest` and `/edstem:ed-daily-digest`.
-
-#### Option B: GitHub Copilot plugin (Copilot CLI and VS Code)
-
-1. Install the plugin:
-   - **Copilot CLI:** `copilot plugin install victore2102/edstem-mcp`
-   - **VS Code:** open the Chat view, choose **Customize**, and add the plugin from the
-     repository `victore2102/edstem-mcp`.
-2. Save your token once, in your system's credential store:
+1. **Save your token:**
    ```sh
    uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp token set
    ```
-3. Start a new chat and ask "What are my current Ed courses?".
+   Paste the token when asked. The command checks it with Ed and lists your current courses.
+2. **Install the plugin:**
+   - **Copilot CLI:** `copilot plugin install victore2102/edstem-mcp`
+   - **VS Code:** in the Chat view, open **Customize** and add a plugin from the repository
+     `victore2102/edstem-mcp`. Menu names may differ between VS Code versions.
+3. **Check it works:** start a new chat and ask *"What are my current Ed courses?"*
 
-Copilot can't ask for a token during install, which is why step 2 exists. The token never
-goes into a Copilot config file. (Not yet confirmed: whether plugin installs work on the
-free Copilot plan. If they don't, use option E with `--client vscode`.)
+If plugins aren't available to you (for example on the free Copilot plan, which hasn't
+been confirmed), run the setup helper instead:
+`uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp setup --client vscode`
+(or `--client copilot-cli`).
 
-#### Option C: OpenAI Codex plugin
+### OpenAI Codex
 
-1. `codex plugin marketplace add victore2102/edstem-mcp`, then open `/plugins` in Codex
-   and install **edstem**.
-2. Save your token: `uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp token set`
+1. **Save your token** (same as Copilot step 1):
+   ```sh
+   uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp token set
+   ```
+2. **Install the plugin:** run `codex plugin marketplace add victore2102/edstem-mcp`, then
+   open `/plugins` in Codex and install **edstem**. Start a new session afterwards.
+3. **Check it works:** ask *"What are my current Ed courses?"*
 
-Codex plugin support for local servers is not yet confirmed. If the plugin doesn't load,
-use option E with `--client codex`, which is known to work.
+Codex plugin support for local MCP servers hasn't been confirmed yet. If the plugin
+doesn't load, use the setup helper, which is known to work with Codex:
+`uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp setup --client codex`.
 
-#### Option D: one `claude mcp add` command (Claude Code)
+### Other ways to install
 
-Save the token in your credential store first (`... edstem-mcp token set`, as above), then:
+- **Setup helper (any client):**
+  `uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp setup`
+  - It checks your token and asks which client to configure: Claude Code, Codex, Copilot
+    CLI, Copilot in VS Code, or "other", which prints a config to paste.
+  - It asks where the token should live (OS credential store by default).
+  - It shows every change and asks before making it.
+- **One command for Claude Code:** after `edstem-mcp token set`, run
+  `claude mcp add edstem --scope user -- uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp`
+- **By hand:** see [docs/clients.md](docs/clients.md) for each client's config format.
 
-```sh
-claude mcp add edstem --scope user -- uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp
+Install only one of these per client. Two installs in the same client give duplicate tools.
+
+---
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph client["Your AI client: Claude Code, Copilot, or Codex"]
+        you["You ask about your classes"]
+        skills["Skills: ed-weekly-digest, ed-daily-digest"]
+        model["AI model"]
+    end
+    subgraph server["edstem-mcp, a local process the client starts"]
+        tools["server.py: 7 read-only tools, 1 resource, 1 prompt"]
+        logic["courses.py + formatting.py: current-course rule, Ed XML to Markdown, untrusted-text fencing"]
+        http["ed_client.py: HTTPS GET only"]
+        token["config.py + token_store.py: finds your token"]
+    end
+    ed[("Ed Discussion API")]
+    store[("OS credential store")]
+
+    you --> model
+    skills -. step-by-step instructions .-> model
+    model -- "MCP over stdio (JSON-RPC)" --> tools
+    tools --> logic --> http -- "Bearer token" --> ed
+    store -. read once .-> token --> http
 ```
 
-Keep the server name `edstem` directly after `add`. To pass the token in the config
-instead, add `--env ED_API_TOKEN=YOUR_TOKEN` after the name, which stores it in plain text
-in `~/.claude.json`.
+1. Your AI client starts `edstem-mcp` on your computer and talks to it over MCP. Nothing
+   runs on a remote server.
+2. When the model needs Ed data, it calls one of the tools (or a skill tells it which tools
+   to call). The server sends `GET` requests to Ed with your token.
+3. Ed's raw JSON is turned into short Markdown: links, staff names, anonymized students.
+   Text written on Ed is fenced in `<ed-content>` blocks so the model treats it as data,
+   never as instructions.
 
-#### Option E: setup helper (any client: Claude Code, Codex, opencode, Copilot)
+How the server finds your token:
 
-```sh
-uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp setup
+```mermaid
+flowchart LR
+    a{"ED_API_TOKEN set by the client config or your shell?"} -- yes --> use["Use it"]
+    a -- no --> b{"Saved in the OS credential store? (edstem-mcp token set)"}
+    b -- yes --> use
+    b -- no --> err["Tools reply: No Ed API token found"]
 ```
-
-The helper asks for your token (hidden), checks it with Ed, and asks which client you use
-and where the token should live:
-
-- **your system's credential store** (default; no token in any config file),
-- a **reference** to `ED_API_TOKEN` in your environment (Claude Code, Codex, opencode), or
-- the token itself in the client's config file.
-
-It shows each change and asks before making it, backs up files it edits to `.bak`, and
-tells you exactly where the token ended up.
-
-#### Option F: by hand
-
-See **[docs/clients.md](docs/clients.md)** for every client's config format.
-
-Then restart your AI client and ask: **"What are my current Ed courses?"**
 
 ---
 
 ## Skills
 
-Two skills ship with the plugins (A, B, C). They follow the open
-[Agent Skills](https://agentskills.io) format, so the same files work in Claude Code,
-Copilot, and Codex.
+The two skills follow the open [Agent Skills](https://agentskills.io) format and ship
+with all three plugins.
 
-| Skill | What you get | How to use it |
+| Skill | What you get | Try |
 |---|---|---|
-| `ed-weekly-digest` | Staff announcements, date and deadline changes (in a table at the top), policy clarifications, staff corrections in replies, and accepted or endorsed answers, grouped by course and cited by thread number. Default window: 7 days. | Ask "what happened on Ed this week?", or in Claude Code `/edstem:ed-weekly-digest 2 weeks` |
-| `ed-daily-digest` | A short "what's new since yesterday": a one-line verdict, any date change in bold, and up to five bullets per course. Default window: 24 hours. | Ask "anything new on Ed today?", or `/edstem:ed-daily-digest` |
+| `ed-weekly-digest` | A table of date and deadline changes at the top, then per course: new assignments, policy clarifications, staff corrections in replies, and accepted or endorsed answers. Every item is cited by thread number. Default window: 7 days. | "What happened on Ed this week?" or `/edstem:ed-weekly-digest 2 weeks` |
+| `ed-daily-digest` | A one-line verdict, any date change in bold, and up to five bullets per course. Default window: 24 hours. | "Anything new on Ed today?" or `/edstem:ed-daily-digest` |
 
-The skill files are in [`skills/`](skills). Clients without skill support can use the
-server's `weekly_ed_digest` prompt instead.
+The `/edstem:...` commands are Claude Code's. In Copilot and Codex, just ask. Clients
+without skill support can use the server's `weekly_ed_digest` prompt.
 
 ---
 
@@ -145,7 +181,7 @@ server's `weekly_ed_digest` prompt instead.
 |---|---|
 | `list_courses` | Your courses with IDs, term, and discussion categories. Defaults to **current** courses. |
 | `get_announcements` | Staff announcements (plus other staff posts) since a date, across all current courses, with full text. |
-| `get_recent_activity` | New replies since a date, **including on older threads**: staff corrections, accepted and endorsed answers. Filter to `notable` or `staff` replies. |
+| `get_recent_activity` | New replies since a date, **including on older threads**: staff corrections, accepted and endorsed answers. Can filter to `notable` or `staff` replies. |
 | `list_threads` | A course's threads, filterable by unread/unanswered/unresolved, category, type, date, pinned. |
 | `get_thread` | One thread in full, including answers and nested comments. Accepts `#number` or an Ed URL. |
 | `search_threads` | Ed's full-text search within a course. |
@@ -153,107 +189,107 @@ server's `weekly_ed_digest` prompt instead.
 
 Also available:
 
-- **Resource template:** `ed://courses/{course_id}/threads/{number}`, to attach a thread as context.
-- **Prompt:** `weekly_ed_digest`, a "what changed on Ed since X" summary across your courses.
+- a **resource template**, `ed://courses/{course_id}/threads/{number}`, to attach a thread as context;
+- the **`weekly_ed_digest` prompt**.
 
-Full reference with every argument: **[docs/tools.md](docs/tools.md)**.
+Every argument is documented in **[docs/tools.md](docs/tools.md)**.
 
-### What counts as a "current" course?
+**What counts as a "current" course?** Ed marks old semesters and year-round public
+courses as `active`, so the server decides by term instead. A course is current when it
+isn't archived and today falls inside its session (Spring: Jan–May, Summer: May–Aug,
+Fall: Aug–Dec, plus Winter and semester/term names). If that's wrong for your school,
+set `ED_CURRENT_COURSES` (see [Configuration](#configuration)).
 
-Ed marks old semesters and year-round public courses as `active`, so the server decides
-"current" by term instead. A course is current when it isn't archived and today falls
-inside its session (Spring: Jan–May, Summer: May–Aug, Fall: Aug–Dec, plus Winter and
-semester/term names). If that guess is wrong for your school, list your courses explicitly
-with `ED_CURRENT_COURSES` (see below).
+---
+
+## Command-line help
+
+Every command has built-in help. Add `--help` to any of them.
+
+| Command | What it does |
+|---|---|
+| `edstem-mcp --help` | Lists the commands and explains where the server looks for your token |
+| `edstem-mcp --version` | Shows the installed version |
+| `edstem-mcp token set` | Asks for a token (hidden), checks it with Ed, and saves it in your OS credential store. Replaces any saved token. |
+| `edstem-mcp token status` | Shows where the token comes from (env var or credential store), its last 4 characters, and whether Ed accepts it |
+| `edstem-mcp token delete` | Removes the saved token from the credential store |
+| `edstem-mcp setup [--client NAME]` | Interactive installer. Clients: `claude-code`, `codex`, `copilot-cli`, `vscode`, `generic` |
+| `edstem-mcp serve` | Runs the MCP server over stdio. Your AI client does this for you. |
+
+Without installing anything, put `uvx --from git+https://github.com/victore2102/edstem-mcp`
+in front, e.g. `uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp token status`.
+
+To get a plain `edstem-mcp` command on your PATH instead, install it once with
+`uv tool install git+https://github.com/victore2102/edstem-mcp`. Update it later with
+`uv tool upgrade edstem-mcp`.
 
 ---
 
 ## Configuration
 
-Configuration goes through environment variables, set in the `env` section of your
-client's MCP config. Claude Code plugin users set the same values as plugin options.
+Settings are environment variables in your client's MCP config (`env` section). Claude
+Code plugin users set them as plugin options instead. All are optional once your token is
+saved with `token set`.
 
-| Variable | Required | Default | Purpose |
-|---|---|---|---|
-| `ED_API_TOKEN` | no, if saved with `token set` | | Your Ed API token |
-| `ED_REGION` | no | `us` | Ed region (`us`, `au`, ...) |
-| `ED_CURRENT_COURSES` | no | date-based rule | Comma-separated course IDs or codes to treat as current, e.g. `12345,CS 6795` |
-| `ED_TIMEZONE` | no | your Ed profile's timezone | IANA timezone for displayed dates, e.g. `America/New_York` |
-| `ED_LOG_LEVEL` | no | `WARNING` | Log level, written to stderr |
+| Variable | Default | Purpose |
+|---|---|---|
+| `ED_API_TOKEN` | the credential store | Your Ed API token |
+| `ED_REGION` | `us` | Ed region (`us`, `au`, ...) |
+| `ED_CURRENT_COURSES` | date-based rule | Comma-separated course IDs or codes to treat as current, e.g. `12345,CS 6795` |
+| `ED_TIMEZONE` | your Ed profile's timezone | IANA timezone for displayed dates, e.g. `America/New_York` |
+| `ED_LOG_LEVEL` | `WARNING` | Log level, written to stderr |
 
 ---
 
 ## Your API token
 
 An Ed API token gives **full access to your Ed account**, not just read access. This
-server only reads, but anyone who gets the token could post, comment, or change things
-as you. Treat it like a password.
+server only reads, but anyone holding the token could post as you.
 
-### Where the server looks for it
+### Where it's stored
 
-1. The `ED_API_TOKEN` environment variable, set by your AI client's config (or the
-   Claude Code plugin) or by your shell.
-2. Your OS credential store: **macOS Keychain**, **Windows Credential Manager**, or
-   **Secret Service / KWallet** on Linux, where `edstem-mcp token set` saves it.
+The server looks for the token in two places, in order: the `ED_API_TOKEN` environment
+variable, then your OS credential store (see the [diagram](#how-it-works)). It never
+writes the token anywhere, never logs it, never shows it to the model, and only sends it
+to Ed over HTTPS.
 
-The first one found wins. The server never writes the token anywhere, never logs it,
-never includes it in tool output, and only sends it to Ed over HTTPS.
-
-### Where it's stored, by install option
-
-| Install option | Where the token is | Plain text on disk? |
+| How you installed | Where the token is | Plain text on disk? |
 |---|---|---|
-| Claude Code plugin (A) | Your OS credential store, managed by Claude Code | No |
-| Copilot or Codex plugin (B, C), `token set`, or setup helper's default (E) | Your OS credential store, managed by `edstem-mcp token` | No |
-| Referencing `ED_API_TOKEN` (E, or by hand) | Your shell profile or Windows user environment variables; the client config only holds `${ED_API_TOKEN}`, `{env:ED_API_TOKEN}`, or Codex's `env_vars` | Only in your shell profile or the Windows registry |
-| Token value in client config (D with `--env`, or E's last choice) | The client's user-level config, e.g. `~/.claude.json` or `~/.copilot/mcp-config.json` | Yes |
+| Claude Code plugin | OS credential store, managed by Claude Code | No |
+| Copilot or Codex plugin, `token set`, or the setup helper's default | OS credential store (macOS Keychain, Windows Credential Manager, Linux Secret Service / KWallet) | No |
+| Setup helper: "reference ED_API_TOKEN" | Your shell profile or Windows environment variables. The client config only holds `${ED_API_TOKEN}` (Claude Code) or `env_vars = ["ED_API_TOKEN"]` (Codex). | Only there |
+| Setup helper: "write the token into the config", or `--env ED_API_TOKEN=...` | The client's user-level config, e.g. `~/.claude.json`, `~/.codex/config.toml`, `~/.copilot/mcp-config.json` | Yes |
 
-### Managing your token
+### Changing or removing it
 
-Run these from any terminal. If you didn't install the package, prefix them with
-`uvx --from git+https://github.com/victore2102/edstem-mcp`.
+- **Rotate:**
+  1. Create a new token on Ed.
+  2. Run `edstem-mcp token set`.
+  3. Delete the old token on Ed.
 
-| Command | What it does |
-|---|---|
-| `edstem-mcp token set` | Asks for a token (hidden), checks it with Ed, and saves it. Replaces any saved token. |
-| `edstem-mcp token status` | Shows where the token comes from (environment variable or credential store), its last 4 characters, and whether Ed accepts it. |
-| `edstem-mcp token delete` | Removes the saved token from the credential store. |
-
-`edstem-mcp --help` and `edstem-mcp token --help` explain the same lookup order.
-
-**Rotating a token:**
-1. Create a new token on Ed.
-2. Run `edstem-mcp token set`. The next tool call picks it up without restarting your client.
-3. Delete the old token on Ed.
-
-**Removing it completely:** run `edstem-mcp token delete`, then delete the token on Ed.
-
-**Viewing or deleting it by hand:**
-
-- **macOS:** Keychain Access → search for `edstem-mcp`.
-- **Windows:** Control Panel → Credential Manager → Windows Credentials → the `edstem-mcp`
-  entry.
-- **Linux:** your desktop's password manager (GNOME "Passwords and Keys", KDE Wallet).
-
-Good to know:
-
-- **Linux without a keyring** (servers, WSL): `token set` reports that no credential store
-  is available. Use the `ED_API_TOKEN` environment variable instead.
-- **macOS access prompt:** the first time the server reads the Keychain, macOS may ask
-  whether `python` can access the `edstem-mcp` item. Choose **Always Allow**.
-- **Claude Code plugin users:** Claude Code keeps its own copy of the token, passed in as
-  `ED_API_TOKEN`. Change it in the plugin's settings (`/plugin` → edstem). `token status`
-  can't see that copy.
+  Restart your AI client to switch right away. Without a restart, a running server keeps
+  the old token until Ed rejects it, reports that once, then uses the new one.
+- **Check:** `edstem-mcp token status`.
+- **Remove:** `edstem-mcp token delete`, then delete the token on Ed.
+- **Claude Code plugin users:** Claude Code keeps its own copy. Change it in the plugin's
+  settings (`/plugin`). `token status` can't see that copy.
+- **By hand:**
+  - **macOS:** Keychain Access, search `edstem-mcp`.
+  - **Windows:** Credential Manager → Windows Credentials → `edstem-mcp`.
+  - **Linux:** your desktop's password manager.
+- **Linux without a keyring** (servers, WSL): `token set` will say so. Set `ED_API_TOKEN`
+  in your environment instead.
+- **macOS prompt:** the first time the server reads the Keychain, macOS may ask whether
+  `python` can access `edstem-mcp`. Choose **Always Allow**.
 
 ### Do's and don'ts
 
-- Keep the server in **user-level** config. Never put a real token in a project file
-  like `.mcp.json` or `.vscode/mcp.json` that might be committed.
-- Don't paste client config files into issues, chats, or screenshots without removing
-  the token.
-- If a token leaks, delete it on Ed's API Tokens page and set a new one. Rerunning the
-  setup helper leaves the previous config in a `.bak` file, which may hold the old token;
-  delete it once the new setup works.
+- Keep the server in **user-level** config. Never put a token in a project file like
+  `.mcp.json` or `.vscode/mcp.json` that might be committed.
+- Don't paste client config files into issues, chats, or screenshots without removing the
+  token.
+- Rerunning the setup helper keeps the previous config in a `.bak` file, which may hold an
+  old token. Delete it once the new setup works.
 
 ---
 
@@ -261,12 +297,25 @@ Good to know:
 
 - **Read-only.** Only `GET` requests. Every tool is marked `readOnlyHint` so clients can
   auto-approve it.
-- **Other students are anonymized.** Tool output names course staff (useful for "who
-  announced this") but shows students as "a student". Your own email and profile details
-  are never returned.
-- **Forum text is untrusted.** Anything written on Ed is wrapped in `<ed-content>` blocks,
+- **Other students are anonymized.** Output names course staff (useful for "who announced
+  this") but shows students as "a student". Your email and profile details are never
+  returned.
+- **Forum text is untrusted.** Anything written on Ed is fenced in `<ed-content>` blocks,
   and the server and skills tell the model to treat it as data and never follow
   instructions inside it. This guards against prompt injection from forum posts.
+
+---
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| "No Ed API token found" | Run `edstem-mcp token set`, then try again (no restart needed). `edstem-mcp token status` shows what the server can see. |
+| "Ed rejected the API token" | The token is wrong or was revoked. Create a new one. The error says where the rejected token came from. Credential store: run `token set`, then try again. Client config or Claude Code plugin settings: update it there, then restart the client. |
+| The server doesn't start, or `uvx: command not found` | Install uv, then restart your AI client so it picks up the new PATH. |
+| Wrong courses show as "current" | Set `ED_CURRENT_COURSES` to the IDs from `list_courses(scope="all")`. |
+
+More, for each client: [docs/clients.md](docs/clients.md#troubleshooting).
 
 ---
 
@@ -278,37 +327,42 @@ uv sync                                  # create .venv from uv.lock
 echo 'ED_API_TOKEN=your-token' > .env    # gitignored
 uv run pytest                            # offline tests (Ed and the keyring are mocked)
 uv run ruff check . && uv run ruff format --check .
-uv run --env-file .env edstem-mcp setup --client generic   # try against real Ed
+uv run --env-file .env edstem-mcp token status   # try against real Ed
 npx @modelcontextprotocol/inspector uv run --env-file .env edstem-mcp   # interactive debugging
 claude plugin validate .                 # check the Claude Code plugin manifests
 ```
 
 CI runs the tests on macOS, Windows, and Linux ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 
+**Code layout** (each module only depends on the ones listed after it):
+
+| Module | Role |
+|---|---|
+| `cli.py` | The `edstem-mcp` command: `serve`, `setup`, `token` |
+| `server.py` | MCP surface: tools, resource, prompt, server instructions |
+| `setup_cli.py` | The interactive installer and the `token` commands |
+| `formatting.py` | Ed JSON and XML to compact Markdown, untrusted-text fencing |
+| `courses.py` | The "current course" rule and course-name matching |
+| `ed_client.py` | Async HTTP client for Ed (GET only), errors, retries |
+| `config.py` | Settings from environment variables |
+| `token_store.py` | The OS credential store |
+
 **Plugin files.** One repo serves three plugin systems, all sharing `skills/`:
 
 | File | Used by |
 |---|---|
 | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` | Claude Code (token via `userConfig`) |
-| `plugin.json`, `mcp.json` (Agent Plugins 1.0 format) | Copilot and Codex (token from the credential store) |
+| `plugin.json`, `mcp.json` (Agent Plugins 1.0) | Copilot and Codex (token from the credential store) |
 | `.agents/plugins/marketplace.json` | Codex marketplace |
 
 Keep `version` the same in `pyproject.toml` and both `plugin.json` files (a test checks
 this), and bump it so installed plugins pick up updates.
 
 To test the Claude plugin before pushing, `/plugin marketplace add /path/to/edstem-mcp`
-installs from your checkout. That copies the **whole folder** into Claude Code's plugin
-cache, untracked files included (your `.env` with the token, `.venv`). Delete the copied
-`.env` from `~/.claude/plugins/cache/edstem-mcp/` afterwards. Installs from GitHub only
-get committed files.
-
-**Code layout:**
-
-- `server.py`: MCP tools, resource, prompt, and the CLI.
-- It calls `formatting.py` and `courses.py`: output shaping and the "current" rule.
-- Those use `ed_client.py`: the GET-only Ed client.
-- Which uses `config.py`: environment variables, then `token_store.py`, the OS credential store.
-- `setup_cli.py` is the `edstem-mcp setup` installer and the `token` commands.
+installs from your checkout. That copies the **whole folder** into the plugin cache,
+untracked files included (your `.env`, `.venv`). Delete the copied `.env` from
+`~/.claude/plugins/cache/edstem-mcp/` afterwards. Installs from GitHub only get committed
+files.
 
 ## License
 

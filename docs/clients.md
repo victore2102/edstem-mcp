@@ -1,22 +1,21 @@
 # Installing in each AI client
 
-The easiest route is the setup helper, which handles all of this for you:
+The recommended installs are the plugins in the README's
+[Quick start](../README.md#quick-start). This page covers everything else: configuring
+the MCP server by hand, or with the setup helper, which does it for you:
 
 ```sh
 uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp setup
 ```
 
-This page covers manual setup. Every client launches the same command:
+Every client launches the same command:
 
 ```
 uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp
 ```
 
-and passes your token as the environment variable `ED_API_TOKEN`. Only the config format
-differs between clients.
-
-Before you start, [install uv](https://docs.astral.sh/uv/getting-started/installation/)
-and [get your Ed API token](../README.md#2-get-your-ed-api-token).
+Only the config format differs between clients. Before you start,
+[install uv and create an Ed API token](../README.md#before-you-start-everyone).
 
 ## Where should the token live?
 
@@ -30,8 +29,8 @@ covers the trade-offs.
    file ever holds it.
 2. **In your environment, with the config referring to it.** Set `ED_API_TOKEN` in your
    shell profile (or Windows environment variables), and let the client config reference
-   it. Each section below shows that client's syntax. Claude Code, Codex and opencode
-   document this. Copilot doesn't.
+   it. Each section below shows that client's syntax. Claude Code and Codex document this.
+   Copilot doesn't.
 3. **In the client's user-level config.** Paste the token into the `env` section. Use user
    scope, not a project file that might get committed.
 
@@ -57,7 +56,14 @@ first, then `/plugin install edstem@edstem-mcp`. Claude Code asks for the token 
 plugin is enabled. The plugin runs the server from its own copy of this repo with
 `uv run --directory ${CLAUDE_PLUGIN_ROOT} --no-dev --frozen edstem-mcp`.
 
-**CLI (user scope, so it works in every project):**
+**CLI, token in the credential store** (user scope, so it works in every project):
+
+```sh
+claude mcp add edstem --scope user --transport stdio \
+  -- uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp
+```
+
+**CLI, token in the config** (plain text in `~/.claude.json`):
 
 ```sh
 claude mcp add edstem --scope user --transport stdio --env ED_API_TOKEN=YOUR_TOKEN \
@@ -144,40 +150,6 @@ Docs: <https://developers.openai.com/codex/mcp>
 
 ---
 
-## opencode
-
-The setup helper's **opencode** option merges the entry into
-`~/.config/opencode/opencode.json` for you (backing up any existing file first). To do it
-by hand, run `opencode mcp add` (interactive), or edit that file.
-
-opencode names the env section `environment`, takes `command` as one array, and
-substitutes environment variables with `{env:VAR}`. The nesting depends on your version
-(`opencode --version`):
-
-**opencode 1.x:** servers sit directly under `"mcp"`:
-
-```json
-{
-  "$schema": "https://opencode.ai/config.json",
-  "mcp": {
-    "edstem": {
-      "type": "local",
-      "command": ["uvx", "--from", "git+https://github.com/victore2102/edstem-mcp", "edstem-mcp"],
-      "environment": { "ED_API_TOKEN": "{env:ED_API_TOKEN}" },
-      "enabled": true
-    }
-  }
-}
-```
-
-**Newer versions** nest them one level deeper, under `"mcp": { "servers": { ... } }`. Newer
-versions also accept flags:
-`opencode mcp add edstem --global --env ED_API_TOKEN=YOUR_TOKEN -- uvx --from git+https://github.com/victore2102/edstem-mcp edstem-mcp`.
-
-Docs: <https://opencode.ai/docs/mcp-servers/>
-
----
-
 ## GitHub Copilot CLI
 
 **Plugin (includes the digest skills):**
@@ -191,7 +163,7 @@ Copilot installs straight from the repo, using the root `plugin.json`, `mcp.json
 once with `edstem-mcp token set` (option 1 above). `copilot plugin list` shows installed
 plugins.
 
-**CLI, plain MCP server:**
+**CLI, plain MCP server** (drop `--env ...` if the token is in the credential store):
 
 ```sh
 copilot mcp add edstem --env ED_API_TOKEN=YOUR_TOKEN \
@@ -259,7 +231,9 @@ Docs: <https://code.visualstudio.com/docs/copilot/customization/mcp-servers>
 
 ## Any other MCP client
 
-Most clients accept this shape somewhere in their settings:
+The server works with any MCP client that can launch a local (stdio) server. Most accept
+this shape somewhere in their settings. Leave out `env` if your token is in the
+credential store.
 
 ```json
 {
@@ -281,10 +255,10 @@ Most clients accept this shape somewhere in their settings:
 
 | Symptom | Fix |
 |---|---|
-| Tool error "No Ed API token found" | Neither the client config nor the credential store has a token. Run `edstem-mcp token set`, or check the `env` section. If you reference a shell variable, restart the client from a shell where it's exported. `edstem-mcp token status` shows what the server can see. |
+| Tool error "No Ed API token found" | Neither the client config nor the credential store has a token. Run `edstem-mcp token set` and try again (no restart needed), or check the `env` section. If you reference a shell variable, restart the client from a shell where it's exported. `edstem-mcp token status` shows what the server can see. |
 | macOS asks whether `python` may access the keychain item `edstem-mcp` | Expected the first time; choose **Always Allow**. |
 | `token set` says no credential store is available (Linux servers, WSL) | Use the `ED_API_TOKEN` environment variable instead. |
-| "Ed rejected the API token (401)" | The token is wrong or was revoked. Create a new one. |
+| "Ed rejected the API token" | The token is wrong or was revoked. Create a new one. If the error says it came from the credential store, run `edstem-mcp token set` and try again. Otherwise update it where your client config (or the Claude Code plugin's settings) sets it, then restart the client. |
 | Token "arrived as the literal text `${ED_API_TOKEN}`" | The client didn't substitute the variable. Either it isn't set where the client was started (on macOS, start the client from a terminal), or the client doesn't support references. Store the value instead. |
 | Server won't start / `uvx: command not found` | Install uv, then restart the client so it picks up the new PATH. |
 | Wrong courses show as "current" | Set `ED_CURRENT_COURSES` to the course IDs from `list_courses(scope="all")`. |
