@@ -55,6 +55,18 @@ def test_overrides_replace_date_rule():
     assert {c.id for c in picked} == {301, 401}
 
 
+def test_courses_sorted_newest_term_first():
+    order = [(c.year, c.session) for c in courses()]
+    assert order.index(("2026", "Fall")) < order.index(("2026", "Spring"))
+    fall = [c.code for c in courses() if (c.year, c.session) == ("2026", "Fall")]
+    assert fall == sorted(fall, key=str.lower)
+
+
+def test_override_accepts_bare_course_number():
+    picked = filter_courses(courses(), "current", TODAY, overrides=("2000",))
+    assert {c.id for c in picked} == {102}
+
+
 def test_scopes():
     cs = courses()
     assert {c.id for c in filter_courses(cs, "current", TODAY)} == {101, 102}

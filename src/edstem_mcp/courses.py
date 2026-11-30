@@ -10,6 +10,7 @@ Users can override it with ED_CURRENT_COURSES.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Literal
@@ -44,11 +45,9 @@ class Course:
     year: str
     session: str
     status: str
-    role: str
     has_discussion: bool
     has_lessons: bool
     categories: tuple[str, ...]
-    last_active: str | None
 
     @classmethod
     def from_enrollment(cls, enrollment: dict[str, Any]) -> Course:
@@ -70,21 +69,30 @@ class Course:
             year=str(course.get("year") or ""),
             session=(course.get("session") or "").strip(),
             status=course.get("status") or "",
-            role=(enrollment.get("role") or {}).get("role") or "",
             has_discussion=bool(features.get("discussion", False)),
             has_lessons=bool(features.get("lessons", False)),
             categories=categories,
-            last_active=enrollment.get("last_active"),
         )
 
     @property
     def label(self) -> str:
-        """Short human label, e.g. 'CS 7650 Natural Language Processing (Fall 2026)'."""
+        """The course code (e.g. 'CS 7650 O01'), falling back to the name or ID."""
         return self.code or self.name or str(self.id)
 
 
 def parse_courses(user_payload: dict[str, Any]) -> list[Course]:
-    return [Course.from_enrollment(e) for e in user_payload.get("courses") or []]
+    """Enrolled courses, newest term first, then by code.
+
+    Ed's own order changes between calls, which would reshuffle every course list.
+    """
+    courses = [Course.from_enrollment(e) for e in user_payload.get("courses") or []]
+    return sorted(courses, key=_term_order)
+
+
+def _term_order(course: Course) -> tuple[int, int, int, str]:
+    year = int(course.year) if course.year.isdigit() else 0
+    (month, day), _ = SESSION_WINDOWS.get(course.session.lower(), ((0, 0), (0, 0)))
+    return (-year, -month, -day, course.code.lower())
 
 
 def is_in_session(course: Course, today: date) -> bool:
@@ -105,7 +113,7 @@ def is_in_session(course: Course, today: date) -> bool:
 def is_current(course: Course, today: date, overrides: tuple[str, ...] = ()) -> bool:
     """Current = explicitly listed in overrides, OR (not archived AND in session)."""
     if overrides:
-        return any(_matches_override(course, o) for o in overrides)
+        return any(_matches(course, o) for o in overrides)
     return course.status != "archived" and is_in_session(course, today)
 
 
@@ -145,42 +153,33 @@ def resolve_course(
     text = str(ref).strip()
     if not text:
         raise CourseResolutionError("No course given. Call list_courses to see options.")
-
     if text.isdigit():
         by_id = [c for c in courses if c.id == int(text)]
         if by_id:
             return by_id[0]
 
-    needle = _normalize(text)
-    matches = [c for c in courses if needle and needle in _normalize(c.code + " " + c.name)]
+    matches = [c for c in courses if _matches(c, text)]
     if not matches:
         raise CourseResolutionError(
             f"No enrolled course matches {text!r}. Call list_courses with "
             "scope='all' to see every course and its ID."
         )
+
+    # Tie-breakers, in order. Each one narrows the candidates if any of them pass it.
+    preferences: list[Callable[[Course], bool]] = [
+        lambda c: is_current(c, today, overrides),
+        lambda c: c.status != "archived",
+    ]
     if needs_forum:
-        with_forum = [c for c in matches if c.has_discussion]
-        matches = with_forum or matches
+        preferences.insert(0, lambda c: c.has_discussion)
+    for prefer in preferences:
+        if len(matches) == 1:
+            return matches[0]
+        matches = [c for c in matches if prefer(c)] or matches
+    newest = max(c.year for c in matches)
+    matches = [c for c in matches if c.year == newest]
     if len(matches) == 1:
         return matches[0]
-
-    for narrower in (
-        [c for c in matches if is_current(c, today, overrides)],
-        [c for c in matches if c.status != "archived"],
-    ):
-        if len(narrower) == 1:
-            return narrower[0]
-        if narrower:
-            matches = narrower
-            break
-
-    years = {c.year for c in matches}
-    if len(years) > 1:
-        newest = max(years)
-        newest_matches = [c for c in matches if c.year == newest]
-        if len(newest_matches) == 1:
-            return newest_matches[0]
-        matches = newest_matches
 
     options = "; ".join(f"{c.id} = {c.label} ({c.session} {c.year})" for c in matches)
     raise CourseResolutionError(
@@ -192,9 +191,11 @@ def _normalize(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
-def _matches_override(course: Course, override: str) -> bool:
-    override = override.strip()
-    if override.isdigit():
-        return course.id == int(override)
-    needle = _normalize(override)
+def _matches(course: Course, text: str) -> bool:
+    """True if `text` is the course's ID or appears in its code or name (ignoring case,
+    spaces and punctuation), so "cs7650", "CS 7650" and "7650" all match CS 7650."""
+    text = text.strip()
+    if text.isdigit() and course.id == int(text):
+        return True
+    needle = _normalize(text)
     return bool(needle) and needle in _normalize(course.code + " " + course.name)
