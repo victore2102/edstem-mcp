@@ -692,9 +692,9 @@ def _token_fix(stored: bool) -> str:
             f"`{TOKEN_SET_COMMAND}` in a terminal, then try again (no restart needed)."
         )
     return (
-        "This token came from ED_API_TOKEN in this server's config or environment (for the "
-        "Claude Code plugin, the plugin's settings under /plugin). Update it there, then "
-        "restart your AI client."
+        "This token came from ED_API_TOKEN in this server's config or environment. For the "
+        "Claude Code plugin, run `/plugin configure edstem@edstem-mcp` and try again. "
+        "Otherwise update it there, then restart your AI client."
     )
 
 
