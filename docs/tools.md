@@ -15,7 +15,7 @@ current one, then a non-archived one, then the newest year. If it still can't de
 error lists the candidates with their IDs.
 
 `since` arguments accept `"2026-11-01"` (midnight in your timezone), `"2026-11-01T09:00"`,
-or a relative window: `"48h"`, `"7d"`, `"2w"`.
+or a relative window: `"48h"`, `"7d"`, `"2w"`, or spelled out (`"2 weeks"`, `"14 days"`, `"12 hours"`).
 
 All dates are shown in your Ed profile's timezone, or `ED_TIMEZONE` if set.
 

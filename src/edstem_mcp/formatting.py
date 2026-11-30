@@ -24,8 +24,6 @@ from edstem_mcp.courses import Course
 STAFF_ROLES = {"admin", "staff", "mentor", "tutor"}
 DEFAULT_BODY_LIMIT = 6000
 
-# --------------------------------------------------------------------- dates
-
 _FRACTION = re.compile(r"(\.\d{6})\d+")
 
 
@@ -54,35 +52,31 @@ def format_datetime(dt: datetime | None, tz: tzinfo | None) -> str:
     return (f"{local:%a %b} {local.day} {local.year} {hour}:{local:%M} {local:%p} {local:%Z}").strip()
 
 
-_RELATIVE = re.compile(r"^\s*(\d+)\s*([hdw])\s*$", re.IGNORECASE)
+_RELATIVE = re.compile(r"^\s*(\d+)\s*(h|hrs?|hours?|d|days?|w|wks?|weeks?)\s*$", re.IGNORECASE)
+_UNITS = {"h": "hours", "d": "days", "w": "weeks"}
 
 
 def parse_since(text: str, tz: tzinfo | None, now: datetime) -> datetime:
-    """Parse a `since` argument: '2026-11-01', '2026-11-01T09:00', '7d', '48h', '2w'.
+    """Parse a `since` argument: '2026-11-01', '2026-11-01T09:00', '7d', '48h', '2w', '2 weeks'.
 
     Dates without a time mean midnight in the user's timezone. Raises
     ValueError with a model-facing message on bad input.
     """
     match = _RELATIVE.match(text)
     if match:
-        amount, unit = int(match.group(1)), match.group(2).lower()
-        delta = {"h": timedelta(hours=amount), "d": timedelta(days=amount), "w": timedelta(weeks=amount)}[
-            unit
-        ]
-        return now - delta
+        unit = _UNITS[match.group(2)[0].lower()]
+        return now - timedelta(**{unit: int(match.group(1))})
     try:
         dt = datetime.fromisoformat(text.strip())
     except ValueError as exc:
         raise ValueError(
             f"Could not understand since={text!r}. Use a date like '2026-11-01', "
-            "a datetime like '2026-11-01T09:00', or a relative window like '7d', '48h', '2w'."
+            "a datetime like '2026-11-01T09:00', or a relative window like '7d', '48h', '2 weeks'."
         ) from exc
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=tz or UTC)
     return dt
 
-
-# ------------------------------------------------------- Ed XML -> Markdown
 
 _BLOCK_TAGS = {
     "document",
@@ -247,9 +241,6 @@ def _wrap(text: str, marker: str) -> str:
     return f"{lead}{marker}{stripped}{marker}{trail}"
 
 
-# ------------------------------------------------------- untrusted content
-
-
 def wrap_untrusted(body: str, source: str) -> str:
     """Fence user-written Ed text so the model treats it as data, not instructions."""
     safe = body.replace("</ed-content", "<\\/ed-content")
@@ -260,9 +251,6 @@ def truncate(text: str, limit: int) -> str:
     if limit <= 0 or len(text) <= limit:
         return text
     return text[:limit].rstrip() + f"\n\n[... truncated, {len(text) - limit} more characters]"
-
-
-# -------------------------------------------------------------------- people
 
 
 def users_by_id(payload: dict[str, Any]) -> dict[int, dict[str, Any]]:
@@ -280,20 +268,18 @@ def author_label(item: dict[str, Any], users: dict[int, dict[str, Any]]) -> str:
         return "a bot"
     if item.get("is_anonymous"):
         return "anonymous"
-    user = users.get(item.get("user_id") or -1) or {}
-    if is_staff(item, users):
+    user = _user(item, users)
+    if user.get("course_role") in STAFF_ROLES:
         return f"{user.get('name') or 'course staff'} (staff)"
     return "a student"
 
 
 def is_staff(item: dict[str, Any], users: dict[int, dict[str, Any]]) -> bool:
-    if item.get("is_anonymous"):
-        return False
-    user = users.get(item.get("user_id") or -1) or {}
-    return (user.get("course_role") or "") in STAFF_ROLES
+    return not item.get("is_anonymous") and _user(item, users).get("course_role") in STAFF_ROLES
 
 
-# -------------------------------------------------------------------- shapes
+def _user(item: dict[str, Any], users: dict[int, dict[str, Any]]) -> dict[str, Any]:
+    return users.get(item.get("user_id") or -1) or {}
 
 
 def thread_url(web_base: str, thread: dict[str, Any]) -> str:
@@ -320,6 +306,20 @@ def _squash(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
+def _category(thread: dict[str, Any]) -> str:
+    category = thread.get("category") or "Uncategorized"
+    if thread.get("subcategory"):
+        category += f" > {thread['subcategory']}"
+    return category
+
+
+def _body(node: dict[str, Any], limit: int, source: str) -> str:
+    """A post or reply body as Markdown, truncated and fenced as untrusted."""
+    return wrap_untrusted(
+        truncate(ed_xml_to_markdown(node.get("content"), node.get("document")), limit), source
+    )
+
+
 def format_thread_line(
     thread: dict[str, Any],
     users: dict[int, dict[str, Any]],
@@ -327,9 +327,6 @@ def format_thread_line(
     *,
     excerpt_chars: int = 0,
 ) -> str:
-    bits = [thread.get("type") or "thread", thread.get("category") or "Uncategorized"]
-    if thread.get("subcategory"):
-        bits[-1] += f" > {thread['subcategory']}"
     flags = []
     if thread.get("is_pinned"):
         flags.append("pinned")
@@ -345,7 +342,7 @@ def format_thread_line(
     replies = thread.get("reply_count") or 0
     line = (
         f"- #{thread.get('number')} **{(thread.get('title') or '(untitled)').strip()}**"
-        f" [{' · '.join(bits)}]"
+        f" [{thread.get('type') or 'thread'} · {_category(thread)}]"
         f" by {author_label(thread, users)},"
         f" {format_datetime(parse_ed_datetime(thread.get('created_at')), tz)}"
         f" · {replies} repl{'y' if replies == 1 else 'ies'}"
@@ -372,13 +369,10 @@ def format_thread_full(
 ) -> str:
     number = thread.get("number")
     title = (thread.get("title") or "(untitled)").strip()
-    category = thread.get("category") or "Uncategorized"
-    if thread.get("subcategory"):
-        category += f" > {thread['subcategory']}"
     created = parse_ed_datetime(thread.get("created_at"))
     meta = [
         f"type: {thread.get('type')}",
-        f"category: {category}",
+        f"category: {_category(thread)}",
         f"posted by {author_label(thread, users)} on {format_datetime(created, tz)}",
     ]
     updated = parse_ed_datetime(thread.get("updated_at"))
@@ -393,10 +387,7 @@ def format_thread_full(
         " · ".join(meta),
         f"link: {thread_url(web_base, thread)}",
         "",
-        wrap_untrusted(
-            truncate(ed_xml_to_markdown(thread.get("content"), thread.get("document")), body_limit),
-            f"thread #{number}",
-        ),
+        _body(thread, body_limit, f"thread #{number}"),
     ]
     if include_replies:
         answers = thread.get("answers") or []
@@ -441,11 +432,7 @@ def _format_reply(
     )
     if tags:
         header += " · " + ", ".join(tags)
-    body = wrap_untrusted(
-        truncate(ed_xml_to_markdown(node.get("content"), node.get("document")), body_limit),
-        f"{label.lower()} {node.get('id')}",
-    )
-    block = header + "\n" + body
+    block = header + "\n" + _body(node, body_limit, f"{label.lower()} {node.get('id')}")
     children = [
         _format_reply(child, users, tz, "Reply", depth + 1, body_limit, accepted_id)
         for child in node.get("comments") or []

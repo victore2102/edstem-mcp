@@ -87,7 +87,18 @@ class TestDates:
 
     @pytest.mark.parametrize(
         ("text", "delta"),
-        [("7d", timedelta(days=7)), ("48h", timedelta(hours=48)), ("2w", timedelta(weeks=2))],
+        [
+            ("7d", timedelta(days=7)),
+            ("48h", timedelta(hours=48)),
+            ("2w", timedelta(weeks=2)),
+            ("2weeks", timedelta(weeks=2)),
+            ("2 Weeks", timedelta(weeks=2)),
+            ("1 week", timedelta(weeks=1)),
+            ("14 days", timedelta(days=14)),
+            ("1 day", timedelta(days=1)),
+            ("36 hrs", timedelta(hours=36)),
+            ("12 hours", timedelta(hours=12)),
+        ],
     )
     def test_since_relative(self, text, delta):
         now = datetime(2026, 11, 20, 12, tzinfo=CHICAGO)
