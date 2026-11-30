@@ -252,6 +252,12 @@ one plugin whose source is the repo root, and `.claude-plugin/plugin.json` defin
 plugin's options and the MCP server it runs. Bump `version` in both `pyproject.toml` and
 `plugin.json` together so installed plugins pick up updates.
 
+To test the plugin before pushing, `/plugin marketplace add /path/to/edstem-mcp` installs
+from your checkout. That copies the **whole folder** into Claude Code's plugin cache,
+untracked files included (your `.env` with the token, `.venv`). Delete the copied `.env`
+from `~/.claude/plugins/cache/edstem-mcp/` afterwards. Installs from GitHub only get
+committed files.
+
 Code layout: `server.py` (MCP tools, resource, prompt, CLI) → `formatting.py` /
 `courses.py` (output shaping, "current" rule) → `ed_client.py` (GET-only Ed client) →
 `config.py` (environment variables). `setup_cli.py` is the `edstem-mcp setup` installer.
