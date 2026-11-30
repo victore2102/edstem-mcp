@@ -42,9 +42,9 @@ def test_mask_hides_token():
 def test_merge_creates_new_file(tmp_path, answer_yes, capsys):
     path = tmp_path / "sub" / "config.json"
     entry = {"command": "uvx", "env": dict(ENV)}
-    assert setup_cli._merge_json_config(path, ("mcp", "servers"), entry, "env", "X", {"$schema": "s"}) == 0
+    assert setup_cli._merge_json_config(path, entry, "X") == 0
     data = json.loads(path.read_text())
-    assert data == {"$schema": "s", "mcp": {"servers": {"edstem": entry}}}
+    assert data == {"mcpServers": {"edstem": entry}}
     assert "secret-token-1234" not in capsys.readouterr().out  # preview is masked
 
 
@@ -53,7 +53,7 @@ def test_merge_preserves_existing_and_backs_up(tmp_path, answer_yes):
     original = {"mcpServers": {"other": {"command": "x"}}, "theme": "dark"}
     path.write_text(json.dumps(original))
     entry = {"command": "uvx", "env": dict(ENV)}
-    assert setup_cli._merge_json_config(path, ("mcpServers",), entry, "env", "X") == 0
+    assert setup_cli._merge_json_config(path, entry, "X") == 0
     data = json.loads(path.read_text())
     assert data["mcpServers"]["other"] == {"command": "x"}
     assert data["mcpServers"]["edstem"] == entry
@@ -64,14 +64,14 @@ def test_merge_preserves_existing_and_backs_up(tmp_path, answer_yes):
 def test_merge_refuses_invalid_json(tmp_path, answer_yes):
     path = tmp_path / "bad.json"
     path.write_text("{ not json")
-    assert setup_cli._merge_json_config(path, ("mcpServers",), {"env": {}}, "env", "X") == 1
+    assert setup_cli._merge_json_config(path, {"env": {}}, "X") == 1
     assert path.read_text() == "{ not json"
 
 
 def test_merge_respects_no(tmp_path, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda _prompt="": "n")
     path = tmp_path / "c.json"
-    assert setup_cli._merge_json_config(path, ("mcpServers",), {"env": {}}, "env", "X") == 0
+    assert setup_cli._merge_json_config(path, {"env": {}}, "X") == 0
     assert not path.exists()
 
 
@@ -95,7 +95,7 @@ def test_reference_values_are_not_masked():
         ("claude-code", True, "", "credential-store"),  # default
         ("claude-code", True, "2", "reference"),
         ("claude-code", True, "3", "value"),
-        ("opencode", True, "2", "reference"),
+        ("codex", True, "2", "reference"),
         ("codex", False, "2", "value"),  # typed-in token: nothing to reference
         ("copilot-cli", True, "2", "value"),  # no documented variable expansion
         ("vscode", False, "1", "credential-store"),
@@ -221,5 +221,5 @@ def test_codex_toml_refuses_existing_entry_or_bad_toml(tmp_path, monkeypatch, an
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
 def test_json_merge_writes_owner_only(tmp_path, answer_yes):
     path = tmp_path / "c.json"
-    setup_cli._merge_json_config(path, ("mcpServers",), {"env": dict(ENV)}, "env", "X")
+    setup_cli._merge_json_config(path, {"env": dict(ENV)}, "X")
     assert stat.S_IMODE(path.stat().st_mode) == 0o600

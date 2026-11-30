@@ -7,8 +7,6 @@ plugin installs (Copilot, Codex) need no token in any config file.
 Every keyring call goes through this module so tests can swap in a fake backend.
 """
 
-from __future__ import annotations
-
 import logging
 
 import keyring
@@ -28,7 +26,7 @@ def get_token() -> str | None:
     """The stored token, or None if there is none or no credential store is available.
 
     Never raises: a machine without a keyring must still be able to start the server
-    and fall through to the "set ED_API_TOKEN" error.
+    and fall through to the "No Ed API token found" error.
     """
     try:
         token = keyring.get_password(SERVICE, USERNAME)

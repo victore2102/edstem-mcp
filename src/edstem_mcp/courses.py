@@ -7,8 +7,6 @@ rule, based on the course's `year` and `session` compared to today's date.
 Users can override it with ED_CURRENT_COURSES.
 """
 
-from __future__ import annotations
-
 import re
 from collections.abc import Callable
 from dataclasses import dataclass

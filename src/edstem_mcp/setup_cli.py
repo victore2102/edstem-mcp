@@ -3,19 +3,17 @@
 It (1) gets the user's Ed API token without echoing it, (2) checks the token
 against Ed, (3) shows the user's current courses as proof it works, and (4) adds
 the server to their AI client: by running the client's own `mcp add` command
-(Claude Code, Codex, Copilot CLI), by merging its JSON config (opencode, Copilot
-in VS Code), or by printing a config block (anything else).
+(Claude Code, Codex, Copilot CLI), by merging Copilot's JSON config (VS Code), or
+by printing a config block (any other MCP client).
 
 Where the token ends up is the user's choice (`_choose_token_storage`):
 - the OS credential store (default): no token in any config file;
-- a reference to ED_API_TOKEN in the environment (Claude Code, Codex, opencode);
+- a reference to ED_API_TOKEN in the environment (Claude Code, Codex);
 - the value itself, in the client's user-level MCP config.
 It asks before changing anything.
 
 Also home to `edstem-mcp token set|status|delete` (`run_token`).
 """
-
-from __future__ import annotations
 
 import getpass
 import json
@@ -29,18 +27,23 @@ from typing import Literal
 
 import anyio
 
-from edstem_mcp.config import TOKEN_SETTINGS_URL, ConfigError, Settings, is_placeholder, load_settings
+from edstem_mcp.config import (
+    PACKAGE_SOURCE,
+    TOKEN_SETTINGS_URL,
+    ConfigError,
+    Settings,
+    is_placeholder,
+    load_settings,
+)
 from edstem_mcp.courses import filter_courses, parse_courses
 from edstem_mcp.ed_client import EdAPIError, EdClient
 from edstem_mcp.token_store import TokenStoreError, backend_name, delete_token, get_token, set_token
 
-DEFAULT_SOURCE = "git+https://github.com/victore2102/edstem-mcp"
 SERVER_NAME = "edstem"
 
 CLIENTS = {
     "claude-code": "Claude Code",
     "codex": "OpenAI Codex (CLI, app, IDE extension)",
-    "opencode": "opencode",
     "copilot-cli": "GitHub Copilot CLI",
     "vscode": "GitHub Copilot in VS Code",
     "generic": "Other MCP client (print JSON config)",
@@ -59,7 +62,6 @@ CLI_CONFIG_FILES = {
 TOKEN_REFERENCES = {
     "claude-code": "${ED_API_TOKEN}",
     "codex": None,
-    "opencode": "{env:ED_API_TOKEN}",
 }
 
 Storage = Literal["credential-store", "reference", "value"]
@@ -67,13 +69,13 @@ Storage = Literal["credential-store", "reference", "value"]
 
 def run_setup(client: str | None = None) -> int:
     _say("edstem-mcp setup\n")
-    region = (os.environ.get("ED_REGION") or "us").strip().lower()
+    region = _region()
     token, from_env = _get_token(region)
     if _check_token(token, region) is None:
         return 1
 
     client = client or _choose_client()
-    source = os.environ.get("EDSTEM_MCP_SOURCE", DEFAULT_SOURCE)
+    source = os.environ.get("EDSTEM_MCP_SOURCE", PACKAGE_SOURCE)
     launch = ["uvx", "--from", source, "edstem-mcp"]
     storage = _choose_token_storage(client, from_env)
     if storage == "credential-store":
@@ -99,8 +101,6 @@ def run_setup(client: str | None = None) -> int:
         return _install_codex_toml(launch, region)
     if client in ("claude-code", "codex", "copilot-cli"):
         return _install_with_cli(client, launch, server_env)
-    if client == "opencode":
-        return _install_opencode_json(launch, server_env)
     if client == "vscode":
         return _install_copilot_json(launch, server_env)
     _print_generic(launch, server_env)
@@ -283,60 +283,19 @@ def _install_copilot_json(launch: list[str], server_env: dict[str, str]) -> int:
     the same file Copilot CLI uses. It has no `mcp add` command, so we merge JSON."""
     home = Path(os.environ.get("COPILOT_HOME") or Path.home() / ".copilot")
     entry = {"type": "stdio", "command": launch[0], "args": launch[1:], "env": server_env, "tools": ["*"]}
-    return _merge_json_config(home / "mcp-config.json", ("mcpServers",), entry, "env", CLIENTS["vscode"])
+    return _merge_json_config(home / "mcp-config.json", entry, CLIENTS["vscode"])
 
 
-def _install_opencode_json(launch: list[str], server_env: dict[str, str]) -> int:
-    """opencode's `mcp add` is interactive-only in 1.x, so merge its JSON config instead.
-
-    opencode 1.x keeps servers directly under "mcp"; newer versions nest them under
-    "mcp.servers". Detect the installed version and default to the newer layout.
-    """
-    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    path = config_home / "opencode" / "opencode.json"
-    if not path.exists() and path.with_suffix(".jsonc").exists():
-        _say(f"Found {path.with_suffix('.jsonc')}, which may contain comments; not editing it.")
-        _print_generic(launch, server_env)
-        return 0
-    major = _opencode_major_version()
-    keys = ("mcp",) if major is not None and major < 2 else ("mcp", "servers")
-    entry = {"type": "local", "command": launch, "environment": server_env, "enabled": True}
-    defaults = {"$schema": "https://opencode.ai/config.json"}
-    return _merge_json_config(path, keys, entry, "environment", CLIENTS["opencode"], defaults)
-
-
-def _opencode_major_version() -> int | None:
-    exe = shutil.which("opencode")
-    if exe is None:
-        return None
-    try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10).stdout
-    except OSError, subprocess.SubprocessError:
-        return None
-    head = out.strip().split(".")[0].lstrip("v")
-    return int(head) if head.isdigit() else None
-
-
-def _merge_json_config(
-    path: Path,
-    keys: tuple[str, ...],
-    entry: dict,
-    env_key: str,
-    client_name: str,
-    new_file_defaults: dict | None = None,
-) -> int:
-    """Show the entry, then (if confirmed) add it at data[keys...][SERVER_NAME].
+def _merge_json_config(path: Path, entry: dict, client_name: str) -> int:
+    """Show the entry, then (if confirmed) add it at data["mcpServers"][SERVER_NAME].
 
     Existing content is preserved, and a .bak copy is written before any change.
     """
-    preview: dict = {SERVER_NAME: _masked_entry(entry, env_key)}
-    for key in reversed(keys):
-        preview = {key: preview}
     _say(f"This adds an '{SERVER_NAME}' entry to {path}:")
-    _say(json.dumps(preview, indent=2) + "\n")
+    _say(json.dumps({"mcpServers": {SERVER_NAME: _masked_entry(entry)}}, indent=2) + "\n")
     if not _confirm("Write it now? (an existing file is backed up to .bak first)", default=True):
         return 0
-    data: dict = dict(new_file_defaults or {})
+    data: dict = {}
     if path.exists():
         original = path.read_text(encoding="utf-8")
         try:
@@ -348,17 +307,14 @@ def _merge_json_config(
             _say(f"{path} does not contain a JSON object; not touching it.")
             return 1
         _write_private(path.with_name(path.name + ".bak"), original)
-    node = data
-    for key in keys:
-        child = node.setdefault(key, {})
-        if not isinstance(child, dict):
-            _say(f"`{key}` in {path} is not an object; not touching it. Add the entry by hand.")
-            return 1
-        node = child
-    node[SERVER_NAME] = entry
+    servers = data.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        _say(f"`mcpServers` in {path} is not an object; not touching it. Add the entry by hand.")
+        return 1
+    servers[SERVER_NAME] = entry
     _write_private(path, json.dumps(data, indent=2) + "\n")
     _say(f"Wrote {path}.")
-    _finish(client_name, str(path), _storage(entry[env_key]))
+    _finish(client_name, str(path), _storage(entry["env"]))
     return 0
 
 
@@ -385,8 +341,8 @@ def _print_generic(launch: list[str], server_env: dict[str, str]) -> None:
         )
 
 
-def _masked_entry(entry: dict, env_key: str = "env") -> dict:
-    return {**entry, env_key: {k: _mask_value(k, v) for k, v in entry[env_key].items()}}
+def _masked_entry(entry: dict) -> dict:
+    return {**entry, "env": {k: _mask_value(k, v) for k, v in entry["env"].items()}}
 
 
 def _mask(part: str) -> str:
@@ -436,7 +392,7 @@ def _finish(client_name: str, config_file: str, storage: Storage) -> None:
 
 def run_token(action: Literal["set", "status", "delete"]) -> int:
     """`edstem-mcp token set|status|delete`: manage the token in the OS credential store."""
-    region = (os.environ.get("ED_REGION") or "us").strip().lower()
+    region = _region()
     try:
         if action == "set":
             return _token_set(region)
@@ -455,7 +411,8 @@ def _token_set(region: str) -> int:
     set_token(token)
     _say(
         f"Saved in your system's credential store ({backend_name()}).\n"
-        "Your AI client picks it up on the next tool call (or restart the client).\n"
+        "A running server switches to it on its next tool call once Ed rejects the old token;\n"
+        "otherwise restart your AI client.\n"
         "If this replaced an old token, delete the old one on Ed: "
         f"{TOKEN_SETTINGS_URL.format(region=region)}"
     )
@@ -493,6 +450,10 @@ def _token_delete(region: str) -> int:
 
 def _shown(token: str | None, missing: str) -> str:
     return _mask_value("ED_API_TOKEN", token) if token else missing
+
+
+def _region() -> str:
+    return (os.environ.get("ED_REGION") or "us").strip().lower()
 
 
 def _env_token() -> str:

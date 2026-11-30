@@ -7,8 +7,6 @@ Only GET requests exist here. The server is read-only by construction: there is
 no code path that can create, edit, or delete anything on Ed.
 """
 
-from __future__ import annotations
-
 import logging
 from typing import Any
 
@@ -69,20 +67,20 @@ class EdClient:
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         params = {k: v for k, v in (params or {}).items() if v is not None}
-        for attempt in range(_MAX_RETRIES + 1):
+        attempt = 0
+        while True:
             try:
                 response = await self._http.get(path, params=params)
             except httpx.TimeoutException as exc:
                 raise EdAPIError(f"Ed did not respond in time ({path}).") from exc
             except httpx.HTTPError as exc:
                 raise EdAPIError(f"Could not reach Ed: {exc.__class__.__name__}.") from exc
-
-            if response.status_code in _RETRY_STATUSES and attempt < _MAX_RETRIES:
-                delay = _retry_delay(response, attempt)
-                logger.warning("Ed returned %s for %s; retrying in %.1fs", response.status_code, path, delay)
-                await anyio.sleep(delay)
-                continue
-            break
+            if response.status_code not in _RETRY_STATUSES or attempt == _MAX_RETRIES:
+                break
+            delay = _retry_delay(response, attempt)
+            logger.warning("Ed returned %s for %s; retrying in %.1fs", response.status_code, path, delay)
+            await anyio.sleep(delay)
+            attempt += 1
 
         _raise_for_status(response, path)
         try:
@@ -161,9 +159,8 @@ def _raise_for_status(response: httpx.Response, path: str) -> None:
     code, ed_message = _error_body(response)
     if status == 401 or code == "bad_token":
         raise EdAPIError(
-            f"Ed rejected the API token ({status}: {ed_message or 'unauthorized'}). It may be "
-            "wrong or revoked. Create a new one in Ed under Settings > API Tokens and update "
-            "ED_API_TOKEN.",
+            f"Ed rejected the API token ({status}: {ed_message or 'unauthorized'}). It is wrong "
+            "or was revoked. Create a new one on Ed under Settings > API Tokens.",
             401,
         )
     if status == 403:

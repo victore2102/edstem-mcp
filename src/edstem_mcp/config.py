@@ -1,7 +1,7 @@
 """Runtime configuration, read from environment variables.
 
-The server's contract with whoever launches it (Claude Code, Codex, opencode,
-Copilot, or `uv run --env-file .env` in development) is the process environment,
+The server's contract with whoever launches it (Claude Code, Codex, Copilot, or
+`uv run --env-file .env` in development) is the process environment,
 plus one fallback: when ED_API_TOKEN isn't set, the token is read from the OS
 credential store (see token_store.py, `edstem-mcp token set`). This module never
 reads or writes config files.
@@ -18,8 +18,6 @@ Environment variables:
                       user's Ed profile.
 """
 
-from __future__ import annotations
-
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -29,6 +27,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from edstem_mcp import token_store
 
 TOKEN_SETTINGS_URL = "https://edstem.org/{region}/settings/api-tokens"
+PACKAGE_SOURCE = "git+https://github.com/victore2102/edstem-mcp"
+# The full command, since plugin installs don't put `edstem-mcp` on PATH.
+TOKEN_SET_COMMAND = f"uvx --from {PACKAGE_SOURCE} edstem-mcp token set"
 
 
 class ConfigError(Exception):
@@ -87,12 +88,11 @@ def load_settings(
     if not token:
         raise ConfigError(
             "No Ed API token found. Create a personal API token at "
-            f"{TOKEN_SETTINGS_URL.format(region=region)}, then save it with "
-            "`edstem-mcp token set` (stored in your system's credential store), or put it "
-            "in ED_API_TOKEN in the `env` section of this server's config in your AI "
-            "client. If your config references an environment variable (env_vars, "
-            "${ED_API_TOKEN}, {env:ED_API_TOKEN}), set ED_API_TOKEN in the environment "
-            "your AI client is started from, then restart the client."
+            f"{TOKEN_SETTINGS_URL.format(region=region)}, then save it to your system's "
+            f"credential store by running `{TOKEN_SET_COMMAND}` in a terminal, and try again "
+            "(no restart needed). If this server's config is meant to pass ED_API_TOKEN, "
+            "check that it does; if it refers to an environment variable, set that variable "
+            "where your AI client starts, then restart the client."
         )
     if is_placeholder(token):
         # A client that doesn't expand variables passes the reference through as text.
@@ -101,7 +101,7 @@ def load_settings(
             "substitute the variable. Either ED_API_TOKEN is not set in the environment the "
             "client was started from, or this client doesn't support variable references. "
             "Set the variable and restart the client, or save the token with "
-            "`edstem-mcp token set`."
+            f"`{TOKEN_SET_COMMAND}`."
         )
 
     api_base_url = _optional(env, "ED_API_BASE_URL").rstrip("/") or f"https://{region}.edstem.org/api"

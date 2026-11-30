@@ -9,18 +9,13 @@ Run over stdio by the AI client. stdout carries JSON-RPC, so this module never
 prints. Diagnostics go to stderr through `logging`.
 """
 
-from __future__ import annotations
-
-import argparse
 import logging
 import os
 import re
-import sys
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, tzinfo
-from importlib.metadata import PackageNotFoundError, version
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -29,8 +24,9 @@ from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from edstem_mcp import __version__
 from edstem_mcp import formatting as fmt
-from edstem_mcp.config import ConfigError, Settings, load_settings
+from edstem_mcp.config import TOKEN_SET_COMMAND, ConfigError, Settings, load_settings
 from edstem_mcp.courses import (
     Course,
     CourseResolutionError,
@@ -41,14 +37,8 @@ from edstem_mcp.courses import (
     resolve_course,
 )
 from edstem_mcp.ed_client import MAX_PAGE_SIZE, EdAPIError, EdClient
-from edstem_mcp.setup_cli import CLIENTS, run_setup, run_token
 
 logger = logging.getLogger("edstem_mcp")
-
-try:
-    __version__ = version("edstem-mcp")
-except PackageNotFoundError:  # running from a source checkout without install
-    __version__ = "0.0.0"
 
 SERVER_INSTRUCTIONS = """\
 Read-only access to the user's Ed Discussion courses (edstem.org): course list,
@@ -91,17 +81,24 @@ CourseArg = Annotated[
     Field(description="Course ID (e.g. '12345'), code (e.g. 'CS7650'), or part of its name."),
 ]
 SINCE_HELP = (
-    "Only include threads posted on or after this: "
-    "'2026-11-01', '2026-11-01T09:00', '7d', '48h', or '2 weeks'."
+    "Only include items posted on or after this: '2026-11-01', '2026-11-01T09:00', '24h', '7d', or '2 weeks'."
 )
+CurrentCoursesArg = Annotated[
+    str | None,
+    Field(description="One course (ID, code, or name). Omit to cover every current course."),
+]
+
+
+def body_chars_arg(what: str) -> Any:
+    return Field(ge=0, le=20000, description=f"Max characters of each {what} to include (0 = headers only).")
 
 
 class EdState:
     """Per-process state shared by all tools: settings, one HTTP client, caches.
 
-    The client is created lazily on the first tool call, not at startup. If the
-    token is missing, the server still starts and connects, and each tool call
-    returns a clear "set ED_API_TOKEN" error the user can see in their client,
+    Settings (and so the token) and the client are loaded lazily on the first tool
+    call, not at startup. Without a token the server still starts and connects, and
+    each tool returns a readable "No Ed API token found" error in the AI client,
     instead of the server crashing with a message only visible in logs.
     """
 
@@ -143,21 +140,23 @@ class EdState:
         self._user = None
 
     @asynccontextmanager
-    async def errors(self) -> AsyncIterator[None]:
+    async def errors(self) -> AsyncGenerator[None]:
         """Turn anticipated failures into ToolError so the model sees the message.
 
         In the MCP SDK, a ToolError's text reaches the model (is_error=True) so it
         can recover, e.g. by calling list_courses. Any other exception is reported
         only as "Error executing tool", so known failure modes must be converted here.
-        After Ed rejects the token, state is reset so a token updated with
-        `edstem-mcp token set` is picked up on the next call without a restart.
+        After Ed rejects the token, state is reset so a token saved with
+        `edstem-mcp token set` is picked up on the next call without a restart. A token
+        from the environment can only change when the client restarts the server.
         """
         try:
             yield
         except EdAPIError as exc:
             if exc.status_code == 401:
+                stored = self._settings is not None and self._settings.token_source == "credential store"
                 await self.reset()
-                raise ToolError(f"{exc} If you just updated the token, try again.") from exc
+                raise ToolError(f"{exc} {_token_fix(stored)}") from exc
             raise ToolError(str(exc)) from exc
         except (ConfigError, CourseResolutionError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
@@ -206,7 +205,7 @@ def build_server(state: EdState | None = None) -> MCPServer:
     state = state or EdState()
 
     @asynccontextmanager
-    async def lifespan(_server: MCPServer) -> Any:
+    async def lifespan(_server: MCPServer) -> AsyncGenerator[dict[str, Any]]:
         try:
             yield {}
         finally:
@@ -214,7 +213,7 @@ def build_server(state: EdState | None = None) -> MCPServer:
 
     mcp = MCPServer(
         "edstem",
-        log_level=_log_level(),
+        log_level=log_level(),
         title="Ed Discussion (read-only)",
         version=__version__,
         instructions=SERVER_INSTRUCTIONS,
@@ -276,7 +275,7 @@ def build_server(state: EdState | None = None) -> MCPServer:
             Field(description="Only announcements, questions, or posts."),
         ] = None,
         since: Annotated[str | None, Field(description=SINCE_HELP)] = None,
-        pinned_only: bool = False,
+        pinned_only: Annotated[bool, Field(description="Only pinned threads.")] = False,
         limit: Annotated[int, Field(ge=1, le=50, description="Max threads to return.")] = 20,
         offset: Annotated[int, Field(ge=0, description="Skip this many matching threads (pagination).")] = 0,
         include_excerpt: Annotated[
@@ -308,7 +307,7 @@ def build_server(state: EdState | None = None) -> MCPServer:
                     c.id,
                     keep,
                     since=since_dt,
-                    want=offset + limit,
+                    stop_after=None if since_dt else offset + limit,
                     ed_filter=ed_filter,
                     ed_category=ed_category,
                 )
@@ -384,8 +383,8 @@ def build_server(state: EdState | None = None) -> MCPServer:
     async def search_threads(
         course: CourseArg,
         query: Annotated[str, Field(min_length=1, description="Words to search for in titles and bodies.")],
-        limit: Annotated[int, Field(ge=1, le=50)] = 10,
-        offset: Annotated[int, Field(ge=0)] = 0,
+        limit: Annotated[int, Field(ge=1, le=50, description="Max results to return.")] = 10,
+        offset: Annotated[int, Field(ge=0, description="Skip this many results (pagination).")] = 0,
     ) -> str:
         """Full-text search of a course's discussion threads (Ed's own search).
 
@@ -413,19 +412,15 @@ def build_server(state: EdState | None = None) -> MCPServer:
     @mcp.tool(annotations=READ_ONLY, structured_output=False)
     async def get_announcements(
         since: Annotated[str, Field(description=SINCE_HELP)] = "7d",
-        course: Annotated[
-            str | None,
-            Field(description="One course (ID, code, or name). Omit to cover every current course."),
-        ] = None,
+        course: CurrentCoursesArg = None,
         include_staff_posts: Annotated[
             bool,
             Field(description="Also include non-announcement threads written by course staff."),
         ] = True,
-        max_per_course: Annotated[int, Field(ge=1, le=50)] = 20,
-        body_chars: Annotated[
-            int,
-            Field(ge=0, le=20000, description="Max characters of each body to include (0 = titles only)."),
-        ] = 2000,
+        max_per_course: Annotated[
+            int, Field(ge=1, le=50, description="Max threads to show per course.")
+        ] = 20,
+        body_chars: Annotated[int, body_chars_arg("post")] = 2000,
     ) -> str:
         """Staff announcements (and optionally other staff posts) since a date, with full text.
 
@@ -447,9 +442,7 @@ def build_server(state: EdState | None = None) -> MCPServer:
                 return t.get("type") == "announcement" or (include_staff_posts and fmt.is_staff(t, users))
 
             for c in targets:
-                threads, users, _ = await _scan_threads(
-                    state.client(), c.id, keep, since=since_dt, want=max_per_course
-                )
+                threads, users, _ = await _scan_threads(state.client(), c.id, keep, since=since_dt)
                 threads.sort(key=lambda t: t.get("created_at") or "", reverse=True)
                 sections.append(f"\n# {c.label} (course_id {c.id}): {len(threads)} found")
                 for t in threads[:max_per_course]:
@@ -474,16 +467,8 @@ def build_server(state: EdState | None = None) -> MCPServer:
 
     @mcp.tool(annotations=READ_ONLY, structured_output=False)
     async def get_recent_activity(
-        since: Annotated[
-            str,
-            Field(
-                description="Only replies posted on or after this: '2026-11-01', '24h', '7d', or '2 weeks'."
-            ),
-        ] = "24h",
-        course: Annotated[
-            str | None,
-            Field(description="One course (ID, code, or name). Omit to cover every current course."),
-        ] = None,
+        since: Annotated[str, Field(description=SINCE_HELP)] = "24h",
+        course: CurrentCoursesArg = None,
         replies: Annotated[
             ReplyFilter,
             Field(
@@ -497,10 +482,7 @@ def build_server(state: EdState | None = None) -> MCPServer:
             int,
             Field(ge=1, le=50, description="Max threads per course to open and check for new replies."),
         ] = 20,
-        body_chars: Annotated[
-            int,
-            Field(ge=0, le=20000, description="Max characters of each reply to include (0 = headers only)."),
-        ] = 1500,
+        body_chars: Annotated[int, body_chars_arg("reply")] = 1500,
     ) -> str:
         """New replies (answers and comments) posted since a date, including on older threads.
 
@@ -614,9 +596,7 @@ async def _course_activity(
         updated = fmt.parse_ed_datetime(t.get("updated_at"))
         return bool(t.get("reply_count")) and updated is not None and updated >= since
 
-    candidates, _, exhausted = await _scan_threads(
-        state.client(), course.id, active, since=None, want=MAX_SCAN
-    )
+    candidates, _, exhausted = await _scan_threads(state.client(), course.id, active)
     candidates.sort(key=lambda t: t.get("updated_at") or "", reverse=True)
 
     found = []
@@ -668,17 +648,18 @@ async def _scan_threads(
     course_id: int,
     keep: Callable[[dict[str, Any], dict[int, dict[str, Any]]], bool],
     *,
-    since: datetime | None,
-    want: int,
+    since: datetime | None = None,
+    stop_after: int | None = None,
     ed_filter: str | None = None,
     ed_category: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]], bool]:
-    """Page through a course's feed, keeping threads that pass `keep(thread, users)`.
+    """Page through a course's feed (up to MAX_SCAN threads), keeping those that pass
+    `keep(thread, users)`.
 
     Threads posted before `since` are dropped. Ed lists pinned threads first, then
-    the rest newest first, so the first old unpinned thread ends the scan. Returns
-    (kept threads, users by id, exhausted). exhausted=False means the scan stopped
-    early (at `want` matches or MAX_SCAN threads), so more threads may match.
+    the rest newest first, so the first old unpinned thread ends the scan.
+    `stop_after` ends the scan once more than that many threads are kept. Returns
+    (kept threads, users by id, exhausted); exhausted=False means more may match.
     """
     users: dict[int, dict[str, Any]] = {}
     kept: list[dict[str, Any]] = []
@@ -699,12 +680,26 @@ async def _scan_threads(
                 kept.append(t)
         if len(batch) < MAX_PAGE_SIZE:
             return kept, users, True
-        if not since and len(kept) > want:
+        if stop_after is not None and len(kept) > stop_after:
             return kept, users, False
     return kept, users, False
 
 
-def _log_level() -> Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]:
+def _token_fix(stored: bool) -> str:
+    if stored:
+        return (
+            "This token came from your system's credential store. Save a new one by running "
+            f"`{TOKEN_SET_COMMAND}` in a terminal, then try again (no restart needed)."
+        )
+    return (
+        "This token came from ED_API_TOKEN in this server's config or environment (for the "
+        "Claude Code plugin, the plugin's settings under /plugin). Update it there, then "
+        "restart your AI client."
+    )
+
+
+def log_level() -> Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]:
+    """ED_LOG_LEVEL, defaulting to WARNING. Logs go to stderr; stdout is the MCP channel."""
     level = os.environ.get("ED_LOG_LEVEL", "WARNING").upper()
     return level if level in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL") else "WARNING"  # type: ignore[return-value]
 
@@ -738,61 +733,3 @@ def _describe_filters(
     if pinned_only:
         parts.append("pinned")
     return f" [{', '.join(parts)}]" if parts else ""
-
-
-TOKEN_HELP = """\
-Where the server gets your Ed API token, in order:
-  1. the ED_API_TOKEN environment variable (set by your AI client's config, or your shell)
-  2. your OS credential store: macOS Keychain, Windows Credential Manager, or
-     Secret Service / KWallet on Linux (saved with `edstem-mcp token set`)
-
-Create or revoke tokens on Ed: Settings > API Tokens (https://edstem.org/us/settings/api-tokens).
-"""
-
-
-def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(
-        prog="edstem-mcp",
-        description="Read-only MCP server for Ed Discussion. With no command, serves MCP over stdio.",
-        epilog=TOKEN_HELP,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    parser.add_argument("--version", action="version", version=f"edstem-mcp {__version__}")
-    sub = parser.add_subparsers(dest="command")
-    sub.add_parser("serve", help="Run the MCP server over stdio (the default).")
-    setup = sub.add_parser("setup", help="Check your Ed token and add this server to your AI client.")
-    setup.add_argument(
-        "--client",
-        choices=list(CLIENTS),
-        help="Which AI client to configure (asked interactively if omitted).",
-    )
-    token = sub.add_parser(
-        "token",
-        help="Save, check, or delete your Ed token in the OS credential store.",
-        description=(
-            "set:    ask for a token (hidden), check it with Ed, and save it; replaces any saved token\n"
-            "status: show where the token comes from and whether Ed accepts it\n"
-            "delete: remove the saved token from the credential store"
-        ),
-        epilog=TOKEN_HELP,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    token.add_argument("action", choices=["set", "status", "delete"])
-    args = parser.parse_args(argv)
-
-    logging.basicConfig(
-        stream=sys.stderr,
-        level=_log_level(),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
-
-    if args.command == "setup":
-        raise SystemExit(run_setup(args.client))
-    if args.command == "token":
-        raise SystemExit(run_token(args.action))
-
-    build_server().run(transport="stdio")
-
-
-if __name__ == "__main__":
-    main()

@@ -4,8 +4,6 @@ All fixtures are synthetic. They copy the *shape* of real Ed responses
 but contain no real names, emails, or posts.
 """
 
-from __future__ import annotations
-
 from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo

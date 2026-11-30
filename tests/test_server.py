@@ -5,11 +5,14 @@ validation, our tool code, formatting, and the Ed client (with Ed itself
 mocked by respx).
 """
 
+import dataclasses
+
 import httpx
 import pytest
 import respx
 from conftest import API, NOW, STAFF_ID, reply, thread, user_payload, users
 from mcp import Client
+from mcp.types import TextContent, TextResourceContents
 
 from edstem_mcp.config import ConfigError
 from edstem_mcp.server import EdState, build_server
@@ -29,10 +32,15 @@ def threads_page(*threads):
     return httpx.Response(200, json={"sort_key": "", "threads": list(threads), "users": users()})
 
 
+def text_of(content):
+    assert isinstance(content, TextContent | TextResourceContents)
+    return content.text
+
+
 async def call(server, name, args=None):
     async with Client(server) as client:
         result = await client.call_tool(name, args or {})
-    return result.is_error, result.content[0].text
+    return result.is_error, text_of(result.content[0])
 
 
 async def test_tools_are_listed_and_read_only(settings):
@@ -51,6 +59,7 @@ async def test_tools_are_listed_and_read_only(settings):
         "list_lessons",
     }
     for t in tools:
+        assert t.annotations is not None
         assert t.annotations.read_only_hint is True
         assert t.annotations.destructive_hint is False
         assert t.description
@@ -284,12 +293,15 @@ async def test_recent_activity_finds_new_replies_on_old_threads(settings):
 
 
 @respx.mock
-async def test_auth_failure_resets_so_a_new_token_is_used(settings):
+@pytest.mark.parametrize(
+    ("source", "fix"), [("credential store", "token set"), ("env", "restart your AI client")]
+)
+async def test_auth_failure_resets_so_a_new_token_is_used(settings, source, fix):
     loads = []
 
     def loader():
         loads.append(1)
-        return settings
+        return dataclasses.replace(settings, token_source=source)
 
     respx.get(f"{API}/user").mock(
         side_effect=[
@@ -301,7 +313,7 @@ async def test_auth_failure_resets_so_a_new_token_is_used(settings):
     async with Client(server) as client:
         first = await client.call_tool("list_courses", {})
         second = await client.call_tool("list_courses", {})
-    assert first.is_error and "try again" in first.content[0].text
+    assert first.is_error and fix in text_of(first.content[0])
     assert not second.is_error
     assert len(loads) == 2  # settings (and so the token) were loaded again
 
@@ -350,11 +362,11 @@ async def test_thread_resource(settings):
     )
     async with Client(make_server(settings)) as client:
         result = await client.read_resource("ed://courses/101/threads/4")
-    assert "## #4: Res" in result.contents[0].text
+    assert "## #4: Res" in text_of(result.contents[0])
 
 
 async def test_prompt(settings):
     async with Client(make_server(settings)) as client:
         result = await client.get_prompt("weekly_ed_digest", {"since": "2026-11-13"})
-    text = result.messages[0].content.text
+    text = text_of(result.messages[0].content)
     assert "get_announcements(since='2026-11-13')" in text
