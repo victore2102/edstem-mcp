@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - name: Install dependencies (Python version from .python-version)
+        run: uv sync --locked
+      - name: Run tests
+        run: uv run --locked pytest -q
+      - name: CLI starts
+        run: uv run --locked edstem-mcp --version
+
+  lint:
+    name: Lint and manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run --locked ruff check .
+      - run: uv run --locked ruff format --check .
+      - name: Manifests are valid JSON
+        run: |
+          for f in plugin.json mcp.json .claude-plugin/plugin.json .claude-plugin/marketplace.json .agents/plugins/marketplace.json; do
+            uv run --locked python -m json.tool "$f" > /dev/null && echo "ok $f"
+          done
