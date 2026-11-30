@@ -1,13 +1,14 @@
 {
   "name": "edstem",
   "version": "0.1.0",
-  "description": "Read-only Ed Discussion access: announcements, threads, comments, search, and lessons for your current courses.",
+  "description": "Read-only Ed Discussion access (announcements, threads, replies, search, lessons) plus weekly and daily digest skills.",
   "author": {
     "name": "Victor Ekpenyong",
     "url": "https://github.com/victore2102"
   },
   "homepage": "https://github.com/victore2102/edstem-mcp",
   "repository": "https://github.com/victore2102/edstem-mcp",
+  "license": "MIT",
   "keywords": [
     "ed",
     "edstem",
